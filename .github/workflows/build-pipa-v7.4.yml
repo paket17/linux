@@ -12,7 +12,7 @@ jobs:
     timeout-minutes: 90
 
     steps:
-      - name: Checkout pipa patches repository
+      - name: Checkout pipa v7.4 bundle
         uses: actions/checkout@v4
         with:
           path: pipa-repo
@@ -22,66 +22,86 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             bc bison build-essential flex libssl-dev libelf-dev \
-            gcc-aarch64-linux-gnu cpio zstd kmod rsync git
+            gcc-aarch64-linux-gnu cpio zstd kmod rsync git patch
 
       - name: Fetch upstream Linux v7.4 (shallow)
         run: |
           git clone --depth=1 --branch v7.4 https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git linux-7.4
 
-      - name: Apply 86 pipa patches on top of v7.4
+      - name: Apply pipa overlay (16 files) and 21 minimal upstream diffs
         run: |
+          set -o pipefail
           cd linux-7.4
-          git config user.name "pipa-ci"
-          git config user.email "pipa-ci@users.noreply.github.com"
-
-          FAILED=0
-          APPLIED=0
-          SKIPPED=0
-          REPORT="$GITHUB_WORKSPACE/patch-report.txt"
+          mkdir -p "$GITHUB_WORKSPACE/debug"
+          REPORT="$GITHUB_WORKSPACE/debug/patch-report.txt"
           : > "$REPORT"
 
-          for p in "$GITHUB_WORKSPACE/pipa-repo/pipa-patches/"*.patch; do
+          echo "=== Copying pipa-overlay (16 files) ===" | tee -a "$REPORT"
+          cp -r "$GITHUB_WORKSPACE/pipa-repo/pipa-overlay/"* .
+          echo "Copied overlay OK." | tee -a "$REPORT"
+
+          echo "" | tee -a "$REPORT"
+          echo "=== Applying 21 minimal upstream diffs ===" | tee -a "$REPORT"
+          OK=0
+          REJ=0
+          for p in "$GITHUB_WORKSPACE/pipa-repo/pipa-diffs/"*.patch; do
             NAME="$(basename "$p")"
-            if git am --3way "$p" > /tmp/am.log 2>&1; then
+            if git apply --check --whitespace=nowarn "$p" 2>/dev/null; then
+              git apply --whitespace=nowarn "$p"
               echo "OK: $NAME" | tee -a "$REPORT"
-              APPLIED=$((APPLIED + 1))
+              OK=$((OK + 1))
+            elif patch -p1 --fuzz=3 --batch --no-backup-if-mismatch -i "$p" > /tmp/patch.log 2>&1; then
+              echo "OK (fuzz): $NAME" | tee -a "$REPORT"
+              OK=$((OK + 1))
             else
               echo "CONFLICT: $NAME" | tee -a "$REPORT"
-              cat /tmp/am.log >> "$REPORT"
-              echo "---" >> "$REPORT"
-              git am --abort || true
-              FAILED=$((FAILED + 1))
+              cat /tmp/patch.log >> "$REPORT"
+              REJ=$((REJ + 1))
             fi
           done
 
-          echo "=== SUMMARY: applied=$APPLIED, conflicts=$FAILED ===" | tee -a "$REPORT"
-          cat "$REPORT"
-          if [ "$FAILED" -gt 0 ]; then
-            echo "::warning::$FAILED patch(es) had conflicts on v7.4 — see patch-report artifact."
-          fi
-
-      - name: Upload patch report
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: pipa-v7.4-patch-report
-          path: patch-report.txt
-          retention-days: 14
+          echo "" | tee -a "$REPORT"
+          echo "=== SUMMARY: ok=$OK, conflicts=$REJ ===" | tee -a "$REPORT"
+          find . -name "*.rej" | while read -r r; do
+            echo "REJ FILE: $r" | tee -a "$REPORT"
+            mkdir -p "$GITHUB_WORKSPACE/debug/rej/$(dirname "$r")"
+            cp "$r" "$GITHUB_WORKSPACE/debug/rej/$r"
+          done
 
       - name: Configure kernel (defconfig + sm8250.config)
         run: |
           cd linux-7.4
           make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
-          if [ -f arch/arm64/configs/sm8250.config ]; then
-            scripts/kconfig/merge_config.sh -m .config arch/arm64/configs/sm8250.config
-            make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
-          fi
+          scripts/kconfig/merge_config.sh -m .config arch/arm64/configs/sm8250.config
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
 
       - name: Build Image.gz, modules, and pipa DTB
         run: |
+          set -o pipefail
           cd linux-7.4
           make -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
-            Image.gz modules qcom/sm8250-xiaomi-pipa.dtb
+            Image.gz modules qcom/sm8250-xiaomi-pipa.dtb \
+            2>&1 | tee "$GITHUB_WORKSPACE/debug/build-full.log"
+
+      - name: Collect build errors (if any)
+        if: failure()
+        run: |
+          if [ -f "$GITHUB_WORKSPACE/debug/build-full.log" ]; then
+            grep -E "error:|Error |fatal error:" "$GITHUB_WORKSPACE/debug/build-full.log" > "$GITHUB_WORKSPACE/debug/build-errors.txt" || true
+            tail -n 120 "$GITHUB_WORKSPACE/debug/build-full.log" > "$GITHUB_WORKSPACE/debug/build-tail.txt" || true
+          fi
+
+      - name: Upload debug report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pipa-v7.4-debug-report
+          path: |
+            debug/patch-report.txt
+            debug/build-errors.txt
+            debug/build-tail.txt
+            debug/rej/**
+          retention-days: 14
 
       - name: Package artifacts
         run: |
