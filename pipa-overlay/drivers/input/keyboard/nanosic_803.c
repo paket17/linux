@@ -15,6 +15,7 @@
 #include <linux/input/mt.h>
 #include <linux/interrupt.h>
 #include <linux/kernel.h>
+#include <linux/hex.h>
 #include <linux/log2.h>
 #include <linux/module.h>
 #include <linux/of.h>

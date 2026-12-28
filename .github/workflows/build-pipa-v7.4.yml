@@ -169,7 +169,7 @@ jobs:
         run: |
           set -o pipefail
           cd linux-7.4
-          make -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+          make -k -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
             prepare qcom/sm8250-xiaomi-pipa.dtb \
             sound/soc/codecs/aw88261.o \
             sound/soc/qcom/sm8250.o \
