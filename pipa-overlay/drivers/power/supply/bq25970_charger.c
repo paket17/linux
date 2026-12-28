@@ -2122,11 +2122,6 @@ static void bq2597x_charger_remove(struct i2c_client *client)
 
 	sysfs_remove_group(&bq->dev->kobj, &bq2597x_attr_group);
 	debugfs_remove_recursive(bq->debug_root);
-
-	mutex_destroy(&bq->charging_disable_lock);
-	mutex_destroy(&bq->data_lock);
-	mutex_destroy(&bq->i2c_rw_lock);
-	mutex_destroy(&bq->irq_complete);
 }
 
 

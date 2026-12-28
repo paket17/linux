@@ -270,6 +270,7 @@ static int nuvolta_1665_set_reverse_gpio(struct nuvolta_1665_chg *chip,
 					 int enable)
 {
 	int ret = 0;
+	int tx_val;
 	union power_supply_propval val = {
 		0,
 	};
@@ -294,8 +295,8 @@ static int nuvolta_1665_set_reverse_gpio(struct nuvolta_1665_chg *chip,
 				    __func__);
 		}
 
-		ret = gpio_get_value(chip->tx_on_gpio);
-		dev_info(chip->dev, "txon gpio: %d\n", ret);
+		tx_val = gpio_get_value_cansleep(chip->tx_on_gpio);
+		dev_info(chip->dev, "txon gpio: %d\n", tx_val);
 		dev_err(chip->dev, "%s-2 chip->tx_on_gpio:%d, gpio is valid:%d,\n",
 			    __func__, chip->tx_on_gpio,
 			    gpio_is_valid(chip->tx_on_gpio));
@@ -2293,7 +2294,7 @@ static int nuvolta_1665_set_enable_mode(struct nuvolta_1665_chg *chip,
 				"%s: cannot set direction for idt enable gpio [%d]\n",
 				__func__, chip->enable_gpio);
 		}
-		gpio_enable_val = gpio_get_value(chip->enable_gpio);
+		gpio_enable_val = gpio_get_value_cansleep(chip->enable_gpio);
 		dev_info(chip->dev, "nuvolta enable gpio val is :%d\n",
 			     gpio_enable_val);
 		gpio_free(chip->enable_gpio);

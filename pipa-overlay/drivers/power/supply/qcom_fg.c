@@ -1266,6 +1266,10 @@ static int qcom_fg_probe(struct platform_device *pdev)
 		if (ret)
 			return ret;
 
+		spin_lock_init(&chip->sram_request_lock);
+		spin_lock_init(&chip->sram_rw_lock);
+		chip->sram_requests = 0;
+
 		ret = devm_request_threaded_irq(chip->dev, irq, NULL,
 						qcom_fg_handle_mem_avail,
 						IRQF_ONESHOT, "mem-avail", chip);
@@ -1273,10 +1277,6 @@ static int qcom_fg_probe(struct platform_device *pdev)
 			dev_err(&pdev->dev, "Failed to request mem-avail IRQ: %d\n", ret);
 			return ret;
 		}
-
-		spin_lock_init(&chip->sram_request_lock);
-		spin_lock_init(&chip->sram_rw_lock);
-		chip->sram_requests = 0;
 	}
 
 	/* Set default temperature thresholds */

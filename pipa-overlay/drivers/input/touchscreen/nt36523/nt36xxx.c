@@ -1482,7 +1482,13 @@ NVT_LOG("Hi2\n");
 
 	//---set int-pin & request irq---
 	client->irq = gpio_to_irq(ts->irq_gpio);
-	if (client->irq) {
+	if (client->irq < 0) {
+		NVT_ERR("gpio_to_irq(%d) failed. ret=%d\n", ts->irq_gpio, client->irq);
+		ret = client->irq;
+		client->irq = 0;
+		goto err_int_request_failed;
+	}
+	if (client->irq > 0) {
 		NVT_LOG("int_trigger_type=%d\n", ts->int_trigger_type);
 		ts->irq_enabled = true;
 		ret = request_threaded_irq(client->irq, NULL, nvt_ts_work_func,
@@ -1574,7 +1580,9 @@ err_create_nvt_esd_check_wq_failed:
 err_create_nvt_fwu_wq_failed:
 
 #endif
-	free_irq(client->irq, ts);
+	pm_relax(&client->dev);
+	if (client->irq > 0)
+		free_irq(client->irq, ts);
 err_int_request_failed:
 	if (ts->pen_support) {
 		input_unregister_device(ts->pen_input_dev);
@@ -1662,7 +1670,9 @@ static void nvt_ts_remove(struct spi_device *client)
 #endif
 
 	nvt_irq_enable(false);
-	free_irq(client->irq, ts);
+	pm_relax(&client->dev);
+	if (client->irq > 0)
+		free_irq(client->irq, ts);
 
 	if (ts->event_wq) {
 		flush_workqueue(ts->event_wq);
@@ -1702,6 +1712,11 @@ static void nvt_ts_shutdown(struct spi_device *client)
 	NVT_LOG("Shutdown driver...\n");
 	if (!ts)
 		return;
+
+	if (ts->panel_follower.funcs) {
+		drm_panel_remove_follower(&ts->panel_follower);
+		ts->panel_follower.funcs = NULL;
+	}
 
 	nvt_irq_enable(false);
 
