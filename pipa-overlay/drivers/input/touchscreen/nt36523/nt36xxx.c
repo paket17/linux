@@ -41,10 +41,12 @@ static inline int pipa_of_get_named_gpio(struct device_node *np,
 	char con[64];
 	size_t len;
 
-	/* fwnode_gpiod_get_index expects con_id without trailing -gpio/_gpio */
+	/* fwnode_gpiod_get_index expects con_id without trailing -gpios/-gpio/_gpio */
 	strscpy(con, prop, sizeof(con));
 	len = strlen(con);
-	if (len > 5 && (!strcmp(con + len - 5, "-gpio") || !strcmp(con + len - 5, "_gpio")))
+	if (len > 6 && !strcmp(con + len - 6, "-gpios"))
+		con[len - 6] = '\0';
+	else if (len > 5 && (!strcmp(con + len - 5, "-gpio") || !strcmp(con + len - 5, "_gpio")))
 		con[len - 5] = '\0';
 
 	desc = fwnode_gpiod_get_index(of_fwnode_handle(np), con, index,

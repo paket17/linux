@@ -835,7 +835,7 @@
 	status = "okay";
 	nuvolta_1665: nuvolta_1665@41 {
 		compatible = "nuvolta,rx1665";
-		status = "ok";
+		status = "okay";
 		reg = <0x41>;
 		rx-irq-gpios = <&tlmm 113 0x00>;
 		hall,int3-gpios = <&tlmm 136 0x00>;
@@ -1535,7 +1535,6 @@
 			config {
 				pins = "gpio47";
 				drive-strength = <16>;
-				bias-disable;
 				bias-pull-down;
 				output-low;
 			};
@@ -1551,7 +1550,6 @@
 			config {
 				pins = "gpio47";
 				drive-strength = <16>;
-				bias-disable;
 				bias-pull-down;
 				output-low;
 			};

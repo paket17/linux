@@ -26,7 +26,7 @@
 +		if (rpm_ret >= 0)
 +			break;
 +		if (rpm_ret != -EAGAIN && rpm_ret != -EBUSY &&
-+		    rpm_ret != -ETIMEDOUT && rpm_ret != -EPROBE_DEFER)
++		    rpm_ret != -ETIMEDOUT)
 +			break;
 +		msleep(100);
 +	}
