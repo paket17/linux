@@ -1231,15 +1231,18 @@ static int qcom_fg_probe(struct platform_device *pdev)
 		if (irq < 0) {
 			dev_err(&pdev->dev, "Failed to get irq mem-avail byname: %d\n",
 				irq);
-			return irq;
+			ret = irq;
+			goto err_put_batt_info;
 		}
 
 		init_completion(&chip->sram_access_granted);
 		init_completion(&chip->sram_access_revoked);
 
 		chip->sram_wq = create_singlethread_workqueue("qcom_fg");
-		if (!chip->sram_wq)
-			return -ENOMEM;
+		if (!chip->sram_wq) {
+			ret = -ENOMEM;
+			goto err_put_batt_info;
+		}
 		INIT_DELAYED_WORK(&chip->sram_release_access_work,
 			qcom_fg_sram_release_access_worker);
 
@@ -1248,7 +1251,7 @@ static int qcom_fg_probe(struct platform_device *pdev)
 						IRQF_ONESHOT, "mem-avail", chip);
 		if (ret < 0) {
 			dev_err(&pdev->dev, "Failed to request mem-avail IRQ: %d\n", ret);
-			return ret;
+			goto err_destroy_wq;
 		}
 
 		spin_lock_init(&chip->sram_request_lock);
@@ -1264,7 +1267,7 @@ static int qcom_fg_probe(struct platform_device *pdev)
 		if (ret) {
 			dev_err(chip->dev,
 				"Failed to set cold threshold: %d\n", ret);
-			return ret;
+			goto err_destroy_wq;
 		}
 
 		ret = chip->ops->set_temp_threshold(chip,
@@ -1273,7 +1276,7 @@ static int qcom_fg_probe(struct platform_device *pdev)
 		if (ret) {
 			dev_err(chip->dev,
 				"Failed to set warm threshold: %d\n", ret);
-			return ret;
+			goto err_destroy_wq;
 		}
 
 		ret = chip->ops->set_temp_threshold(chip,
@@ -1282,7 +1285,7 @@ static int qcom_fg_probe(struct platform_device *pdev)
 		if (ret) {
 			dev_err(chip->dev,
 				"Failed to set cool threshold: %d\n", ret);
-			return ret;
+			goto err_destroy_wq;
 		}
 
 		ret = chip->ops->set_temp_threshold(chip,
@@ -1291,7 +1294,7 @@ static int qcom_fg_probe(struct platform_device *pdev)
 		if (ret) {
 			dev_err(chip->dev,
 				"Failed to set hot threshold: %d\n", ret);
-			return ret;
+			goto err_destroy_wq;
 		}
 	}
 
@@ -1300,7 +1303,8 @@ static int qcom_fg_probe(struct platform_device *pdev)
 	if (irq < 0) {
 		dev_err(&pdev->dev, "Failed to get irq soc-delta byname: %d\n",
 			irq);
-		return irq;
+		ret = irq;
+		goto err_destroy_wq;
 	}
 
 	ret = devm_request_threaded_irq(chip->dev, irq, NULL,
@@ -1308,7 +1312,7 @@ static int qcom_fg_probe(struct platform_device *pdev)
 					IRQF_ONESHOT, "soc-delta", chip);
 	if (ret < 0) {
 		dev_err(&pdev->dev, "Failed to request soc-delta IRQ: %d\n", ret);
-		return ret;
+		goto err_destroy_wq;
 	}
 
 	/* Optional: Get charger power supply for status checking */
@@ -1329,11 +1333,22 @@ static int qcom_fg_probe(struct platform_device *pdev)
 		if (ret) {
 			dev_err(chip->dev,
 				"Failed to register notifier: %d\n", ret);
-			return ret;
+			power_supply_put(chip->chg_psy);
+			chip->chg_psy = NULL;
+			goto err_destroy_wq;
 		}
 	}
 
 	return 0;
+
+err_destroy_wq:
+	if (chip->sram_wq) {
+		destroy_workqueue(chip->sram_wq);
+		chip->sram_wq = NULL;
+	}
+err_put_batt_info:
+	power_supply_put_battery_info(chip->batt_psy, chip->batt_info);
+	return ret;
 }
 
 static void qcom_fg_remove(struct platform_device *pdev)

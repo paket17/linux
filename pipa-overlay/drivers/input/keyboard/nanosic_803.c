@@ -1165,6 +1165,10 @@ static int nanosic_803_suspend(struct device *dev)
 	struct nanosic_803_priv *nanosic_dev = dev_get_drvdata(dev);
 	int ret;
 
+	disable_irq(nanosic_dev->irq_number);
+	cancel_work_sync(&nanosic_dev->led_work);
+	timer_delete_sync(&nanosic_dev->finger_timer);
+
 	// Actually de-init device
 	gpiod_set_value(nanosic_dev->reset_gpio, 1);
 	gpiod_set_value(nanosic_dev->sleep_gpio, 1);
@@ -1175,6 +1179,9 @@ static int nanosic_803_suspend(struct device *dev)
 	ret = regulator_disable(nanosic_dev->vdd_1v8);
 	if (ret) {
 		dev_err(dev, "Failed to disable 1.8V regulator\n");
+		nanosic_803_reset(nanosic_dev);
+		nanosic_803_wakeup(nanosic_dev);
+		enable_irq(nanosic_dev->irq_number);
 		return ret;
 	}
 
@@ -1182,6 +1189,9 @@ static int nanosic_803_suspend(struct device *dev)
 	if (ret) {
 		dev_err(dev, "Failed to disable 3.3V regulator\n");
 		regulator_enable(nanosic_dev->vdd_1v8);
+		nanosic_803_reset(nanosic_dev);
+		nanosic_803_wakeup(nanosic_dev);
+		enable_irq(nanosic_dev->irq_number);
 		return ret;
 	}
 	return 0;
@@ -1211,6 +1221,8 @@ static int nanosic_803_resume(struct device *dev)
 
 	// Wake up the chip
 	nanosic_803_wakeup(nanosic_dev);
+
+	enable_irq(nanosic_dev->irq_number);
 
 	return 0;
 }

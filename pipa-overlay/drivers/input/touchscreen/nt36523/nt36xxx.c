@@ -1648,6 +1648,12 @@ static void nvt_ts_remove(struct spi_device *client)
 	nvt_irq_enable(false);
 	free_irq(client->irq, ts);
 
+	if (ts->event_wq) {
+		flush_workqueue(ts->event_wq);
+		destroy_workqueue(ts->event_wq);
+		ts->event_wq = NULL;
+	}
+
 	mutex_destroy(&ts->xbuf_lock);
 	mutex_destroy(&ts->lock);
 
@@ -1668,6 +1674,8 @@ static void nvt_ts_remove(struct spi_device *client)
 	spi_set_drvdata(client, NULL);
 
 	if (ts) {
+		kfree(ts->rbuf);
+		kfree(ts->xbuf);
 		kfree(ts);
 		ts = NULL;
 	}
@@ -1679,7 +1687,11 @@ static void nvt_ts_shutdown(struct spi_device *client)
 
 	nvt_irq_enable(false);
 
-	destroy_workqueue(ts->event_wq);
+	if (ts->event_wq) {
+		flush_workqueue(ts->event_wq);
+		destroy_workqueue(ts->event_wq);
+		ts->event_wq = NULL;
+	}
 
 #if NVT_TOUCH_ESD_PROTECT
 	if (nvt_esd_check_wq) {

@@ -2102,6 +2102,9 @@ static void bq2597x_charger_remove(struct i2c_client *client)
 {
 	struct bq2597x *bq = i2c_get_clientdata(client);
 
+	if (client->irq)
+		devm_free_irq(&client->dev, client->irq, bq);
+
 	if (bq->typec_psy) {
 		power_supply_unreg_notifier(&bq->nb);
 		power_supply_put(bq->typec_psy);

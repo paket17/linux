@@ -816,6 +816,13 @@ static int smb5_init_irq(struct smb5_chip *chip, int *irq, const char *name,
 	return 0;
 }
 
+static void smb5_put_batt_info(void *data)
+{
+	struct smb5_chip *chip = data;
+
+	power_supply_put_battery_info(chip->chg_psy, chip->batt_info);
+}
+
 static int smb5_probe(struct platform_device *pdev)
 {
 	struct power_supply_config supply_config = {};
@@ -878,6 +885,10 @@ static int smb5_probe(struct platform_device *pdev)
 	if (rc)
 		return dev_err_probe(chip->dev, rc,
 				     "Failed to get battery info\n");
+
+	rc = devm_add_action_or_reset(chip->dev, smb5_put_batt_info, chip);
+	if (rc)
+		return rc;
 
 	rc = devm_delayed_work_autocancel(chip->dev, &chip->status_change_work,
 					  smb5_status_change_work);
