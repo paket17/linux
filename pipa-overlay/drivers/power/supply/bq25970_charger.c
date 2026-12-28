@@ -1753,11 +1753,11 @@ static void bq2597x_check_fault_status(struct bq2597x *bq)
 
 	ret = bq2597x_read_byte(bq, BQ2597X_REG_10, &stat);
 	if (ret)
-		return;
+		goto out_unlock;
 
 	ret = bq2597x_read_byte(bq, BQ2597X_REG_11, &flag);
 	if (ret)
-		return;
+		goto out_unlock;
 
 	if (flag != bq->prev_fault) {
 		changed = true;
@@ -1781,6 +1781,7 @@ static void bq2597x_check_fault_status(struct bq2597x *bq)
 		}
 	}
 
+out_unlock:
 	mutex_unlock(&bq->data_lock);
 }
 
@@ -1907,7 +1908,13 @@ static int bq2597x_notifier_call(struct notifier_block *nb,
 	union power_supply_propval propval;
 
 	if (psy == chip->typec_psy) {
-		power_supply_get_property(psy, POWER_SUPPLY_PROP_ONLINE, &propval);
+		int ret = power_supply_get_property(psy,
+				POWER_SUPPLY_PROP_ONLINE, &propval);
+		if (ret) {
+			dev_err(chip->dev,
+				"Failed to get typec online status: %d\n", ret);
+			return NOTIFY_OK;
+		}
 
 		chip->charge_state = propval.intval;
         chip->usb_present = !!propval.intval;
@@ -1995,7 +2002,7 @@ static int bq2597x_charger_probe(struct i2c_client *client)
 		if (ret < 0) {
 			bq_err("request irq for irq=%d failed, ret =%d\n",
 							client->irq, ret);
-			goto err_1;
+			return ret;
 		}
 		/* no need to enable this irq as a wakeup source */
 		/* enable_irq_wake(client->irq); */
@@ -2043,7 +2050,6 @@ err_debugfs:
 err_1:
 	if (client->irq)
 		devm_free_irq(&client->dev, client->irq, bq);
-	power_supply_unregister(bq->fc2_psy);
 	return ret;
 }
 
@@ -2086,7 +2092,7 @@ static int bq2597x_resume(struct device *dev)
 
 	mutex_lock(&bq->irq_complete);
 	bq->resume_completed = true;
-	if (bq->irq_waiting) {
+	if (bq->irq_disabled) {
 		bq->irq_disabled = false;
 		enable_irq(client->irq);
 		mutex_unlock(&bq->irq_complete);
@@ -2116,8 +2122,6 @@ static void bq2597x_charger_remove(struct i2c_client *client)
 
 	sysfs_remove_group(&bq->dev->kobj, &bq2597x_attr_group);
 	debugfs_remove_recursive(bq->debug_root);
-
-	power_supply_unregister(bq->fc2_psy);
 
 	mutex_destroy(&bq->charging_disable_lock);
 	mutex_destroy(&bq->data_lock);

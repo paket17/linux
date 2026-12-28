@@ -900,12 +900,15 @@ static int aw88261_volume_set(struct snd_kcontrol *kcontrol,
 	if (value < mc->min || value > mc->max)
 		return -EINVAL;
 
+	mutex_lock(&aw88261->lock);
 	if (vol_desc->ctl_volume != value) {
 		vol_desc->ctl_volume = value;
 		aw88261_dev_set_volume(aw88261->aw_pa, vol_desc->ctl_volume);
+		mutex_unlock(&aw88261->lock);
 
 		return 1;
 	}
+	mutex_unlock(&aw88261->lock);
 
 	return 0;
 }

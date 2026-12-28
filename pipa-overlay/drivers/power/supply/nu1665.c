@@ -1759,6 +1759,9 @@ static ssize_t chip_vrect_show(struct device *dev,
 {
 	int vrect = 0, ret = 0;
 
+	if (!g_chip)
+		return -ENODEV;
+
 	ret = nuvolta_1665_get_vrect(g_chip, &vrect);
 	if (ret < 0) {
 		dev_err(dev, "get vrect failed\n");
@@ -1772,6 +1775,9 @@ static ssize_t chip_iout_show(struct device *dev, struct device_attribute *attr,
 			      char *buf)
 {
 	int iout = 0, ret = 0;
+
+	if (!g_chip)
+		return -ENODEV;
 
 	ret = nuvolta_1665_get_iout(g_chip, &iout);
 	if (ret < 0) {
@@ -1787,6 +1793,9 @@ static ssize_t chip_vout_show(struct device *dev, struct device_attribute *attr,
 {
 	int vout = 0, ret = 0;
 
+	if (!g_chip)
+		return -ENODEV;
+
 	ret = nuvolta_1665_get_vout(g_chip, &vout);
 	if (ret < 0) {
 		dev_err(dev, "get vout failed\n");
@@ -1801,6 +1810,9 @@ static ssize_t chip_vout_store(struct device *dev,
 			       size_t count)
 {
 	int index;
+
+	if (!g_chip)
+		return -ENODEV;
 
 	index = (int)simple_strtoul(buf, NULL, 10);
 	dev_info(dev, "[rx1665] [%s] --Store output_voltage = %d\n", __func__,
@@ -2157,6 +2169,9 @@ static ssize_t chip_firmware_update_store(struct device *dev,
 {
 	int cmd = 0, ret = 0;
 
+	if (!g_chip)
+		return -ENODEV;
+
 	if (g_chip->fw_update) {
 		dev_info(dev, "[%s] Firmware Update is on going!\n", __func__);
 		return count;
@@ -2188,6 +2203,9 @@ static ssize_t chip_version_show(struct device *dev,
 	int check_result = 0;
 	u8 default_FW_Ver = 0xFE;
 
+	if (!g_chip)
+		return -ENODEV;
+
 	if (g_chip->fw_update) {
 		dev_info(dev, "[%s] fw update going, can not show version\n",
 			     __func__);
@@ -2211,6 +2229,9 @@ static ssize_t chip_fw_show(struct device *dev, struct device_attribute *attr,
 			    char *buf)
 {
 	int ret = 0;
+
+	if (!g_chip)
+		return -ENODEV;
 
 	if (g_chip->fw_update) {
 		dev_info(dev, "[%s] Firmware Update is on going!\n", __func__);
@@ -2236,7 +2257,7 @@ static DEVICE_ATTR(chip_version, S_IRUGO, chip_version_show, NULL);
 static DEVICE_ATTR(chip_vout, S_IWUSR | S_IRUGO, chip_vout_show,
 		   chip_vout_store);
 static DEVICE_ATTR(chip_iout, S_IRUGO, chip_iout_show, NULL);
-static DEVICE_ATTR(chip_fw, S_IWUSR | S_IRUGO, chip_fw_show, NULL);
+static DEVICE_ATTR(chip_fw, S_IRUSR, chip_fw_show, NULL);
 
 static struct attribute *rx1665_sysfs_attrs[] = {
 	&dev_attr_chip_vrect.attr,

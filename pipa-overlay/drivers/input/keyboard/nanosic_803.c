@@ -1101,6 +1101,14 @@ static int nanosic_803_probe(struct i2c_client *client)
 		goto err_regulator_disable;
 	}
 
+	// Set up touchpad in-activity tracking
+	for (int i = 0; i < 3; i++) {
+		nanosic_dev->slot_mapping[i] = -1;
+	}
+
+	timer_setup(&nanosic_dev->finger_timer, nanosic_touch_timer_callback, 0);
+	nanosic_dev->finger_down = false;
+
 	ret = request_threaded_irq(nanosic_dev->irq_number,
 		nanosic_irq_handler, nanosic_interrupt_thread_fn,
 		IRQF_TRIGGER_RISING | IRQF_ONESHOT | IRQF_NO_SUSPEND,
@@ -1110,14 +1118,6 @@ static int nanosic_803_probe(struct i2c_client *client)
 		dev_err(nanosic_dev->dev, "Failed to request IRQ %d: %d\n", nanosic_dev->irq_number, ret);
 		goto err_regulator_disable;
 	}
-
-	// Set up touchpad in-activity tracking
-	for (int i = 0; i < 3; i++) {
-		nanosic_dev->slot_mapping[i] = -1;
-	}
-
-	timer_setup(&nanosic_dev->finger_timer, nanosic_touch_timer_callback, 0);
-	nanosic_dev->finger_down = false;
 
 	nanosic_debugfs_init(nanosic_dev);
 

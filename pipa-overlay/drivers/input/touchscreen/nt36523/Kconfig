@@ -3,6 +3,9 @@
 #
 config TOUCHSCREEN_NT36523_SPI
 	tristate "Novatek NT36523 no flash SPI driver"
+	depends on SPI
+	depends on GPIOLIB || COMPILE_TEST
+	depends on DRM
 	default n
 	help
 	  Say Y here if you have a Novatek NT36523 no flash touchscreen connected

@@ -1310,7 +1310,12 @@ static int32_t nvt_ts_probe(struct spi_device *client)
 	/* If the device follows a DRM panel, configure panel follower */
 	if (drm_is_panel_follower(&client->dev)) {
 		ts->panel_follower.funcs = &nt36xxx_panel_follower_funcs;
-		devm_drm_panel_add_follower(&client->dev, &ts->panel_follower);
+		ret = drm_panel_add_follower(&client->dev, &ts->panel_follower);
+		if (ret) {
+			NVT_ERR("failed to add drm panel follower: %d\n", ret);
+			ts->panel_follower.funcs = NULL;
+			goto err_chipvertrim_failed;
+		}
 	}
 
 NVT_LOG("Hi1\n");
@@ -1593,6 +1598,10 @@ err_input_register_device_failed:
 err_input_dev_alloc_failed:
 err_panelwait_failed:
 err_chipvertrim_failed:
+	if (ts->panel_follower.funcs) {
+		drm_panel_remove_follower(&ts->panel_follower);
+		ts->panel_follower.funcs = NULL;
+	}
 	mutex_destroy(&ts->xbuf_lock);
 	mutex_destroy(&ts->lock);
 	nvt_gpio_deconfig(ts);
@@ -1630,6 +1639,11 @@ static void nvt_ts_remove(struct spi_device *client)
 	if (!ts)
 		return;
 
+	if (ts->panel_follower.funcs) {
+		drm_panel_remove_follower(&ts->panel_follower);
+		ts->panel_follower.funcs = NULL;
+	}
+
 #if NVT_TOUCH_ESD_PROTECT
 	if (nvt_esd_check_wq) {
 		cancel_delayed_work_sync(&nvt_esd_check_work);
@@ -1656,11 +1670,6 @@ static void nvt_ts_remove(struct spi_device *client)
 		ts->event_wq = NULL;
 	}
 
-	mutex_destroy(&ts->xbuf_lock);
-	mutex_destroy(&ts->lock);
-
-	nvt_gpio_deconfig(ts);
-
 	if (ts->pen_support) {
 		if (ts->pen_input_dev) {
 			input_unregister_device(ts->pen_input_dev);
@@ -1672,6 +1681,11 @@ static void nvt_ts_remove(struct spi_device *client)
 		input_unregister_device(ts->input_dev);
 		ts->input_dev = NULL;
 	}
+
+	nvt_gpio_deconfig(ts);
+
+	mutex_destroy(&ts->xbuf_lock);
+	mutex_destroy(&ts->lock);
 
 	spi_set_drvdata(client, NULL);
 
