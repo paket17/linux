@@ -150,6 +150,10 @@ static int32_t nvt_bin_header_parser(const u8 *fwdata, size_t fwsize)
 
 	/* Find the header size */
 	end = fwdata[0] + (fwdata[1] << 8) + (fwdata[2] << 16) + (fwdata[3] << 24);
+	if (end < 0x30 || end > fwsize) {
+		NVT_ERR("invalid firmware header end: 0x%08X (fwsize=%zu)\n", end, fwsize);
+		return -EINVAL;
+	}
 
 	/* check cascade next header */
 	cascade_2nd_header_info = (fwdata[0x20] & 0x02) >> 1;
@@ -207,7 +211,8 @@ static int32_t nvt_bin_header_parser(const u8 *fwdata, size_t fwsize)
 			if (ts->hw_crc)
 				bin_map[list].crc = byte_to_word(&fwdata[0x18 + list*4]);
 			else { //ts->hw_crc
-				if ((bin_map[list].BIN_addr + bin_map[list].size) < fwsize)
+				if (bin_map[list].BIN_addr < fwsize &&
+				    bin_map[list].size < fwsize - bin_map[list].BIN_addr)
 					bin_map[list].crc = CheckSum(&fwdata[bin_map[list].BIN_addr], bin_map[list].size);
 				else {
 					NVT_ERR("access range (0x%08X to 0x%08X) is larger than bin size!\n",
@@ -234,13 +239,19 @@ static int32_t nvt_bin_header_parser(const u8 *fwdata, size_t fwsize)
 				pos = end - 0x10;
 			}
 
+			if (pos >= fwsize || fwsize - pos < 16) {
+				NVT_ERR("header offset 0x%08X out of range (fwsize=%zu)\n", pos, fwsize);
+				return -EINVAL;
+			}
+
 			bin_map[list].SRAM_addr = byte_to_word(&fwdata[pos]);
 			bin_map[list].size = byte_to_word(&fwdata[pos+4]);
 			bin_map[list].BIN_addr = byte_to_word(&fwdata[pos+8]);
 			if (ts->hw_crc)
 				bin_map[list].crc = byte_to_word(&fwdata[pos+12]);
 			else { //ts->hw_crc
-				if ((bin_map[list].BIN_addr + bin_map[list].size) < fwsize)
+				if (bin_map[list].BIN_addr < fwsize &&
+				    bin_map[list].size < fwsize - bin_map[list].BIN_addr)
 					bin_map[list].crc = CheckSum(&fwdata[bin_map[list].BIN_addr], bin_map[list].size);
 				else {
 					NVT_ERR("access range (0x%08X to 0x%08X) is larger than bin size!\n",
@@ -265,13 +276,19 @@ static int32_t nvt_bin_header_parser(const u8 *fwdata, size_t fwsize)
 			/* overlay info located at DLM (list = 1) start addr */
 			pos = bin_map[1].BIN_addr + (0x10 * (list- ilm_dlm_num - info_sec_num));
 
+			if (pos >= fwsize || fwsize - pos < 16) {
+				NVT_ERR("overlay header offset 0x%08X out of range (fwsize=%zu)\n", pos, fwsize);
+				return -EINVAL;
+			}
+
 			bin_map[list].SRAM_addr = byte_to_word(&fwdata[pos]);
 			bin_map[list].size = byte_to_word(&fwdata[pos+4]);
 			bin_map[list].BIN_addr = byte_to_word(&fwdata[pos+8]);
 			if (ts->hw_crc)
 				bin_map[list].crc = byte_to_word(&fwdata[pos+12]);
 			else { //ts->hw_crc
-				if ((bin_map[list].BIN_addr + bin_map[list].size) < fwsize)
+				if (bin_map[list].BIN_addr < fwsize &&
+				    bin_map[list].size < fwsize - bin_map[list].BIN_addr)
 					bin_map[list].crc = CheckSum(&fwdata[bin_map[list].BIN_addr], bin_map[list].size);
 				else {
 					NVT_ERR("access range (0x%08X to 0x%08X) is larger than bin size!\n",

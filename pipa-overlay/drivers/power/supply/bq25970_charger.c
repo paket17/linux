@@ -945,7 +945,7 @@ static int bq2597x_set_adc_scanrate(struct bq2597x *bq, bool oneshot)
 	val <<= BQ2597X_ADC_RATE_SHIFT;
 
 	ret = bq2597x_update_bits(bq, BQ2597X_REG_14,
-				BQ2597X_ADC_EN_MASK, val);
+				BQ2597X_ADC_RATE_MASK, val);
 	return ret;
 }
 
@@ -1640,8 +1640,11 @@ static int bq2597x_charger_get_property(struct power_supply *psy,
 
 	switch (psp) {
 	case POWER_SUPPLY_PROP_STATUS:
-		bq2597x_check_charge_enabled(bq, &result);
-		val->intval = result;
+		ret = bq2597x_check_charge_enabled(bq, &result);
+		if (ret < 0)
+			return ret;
+		val->intval = result ? POWER_SUPPLY_STATUS_CHARGING :
+				       POWER_SUPPLY_STATUS_NOT_CHARGING;
 		break;
 	case POWER_SUPPLY_PROP_PRESENT:
 		val->intval = bq->usb_present;

@@ -1196,7 +1196,7 @@ static void nuvolta_1665_get_charging_info(struct nuvolta_1665_chg *chip)
 		return;
 
 	if (!chip->batt_psy)
-		chip->batt_psy = power_supply_get_by_name("battery");
+		chip->batt_psy = power_supply_get_by_name("qcom-battery");
 	if (!chip->batt_psy)
 		dev_err(chip->dev, "failed to get batt_psy\n");
 	else {
