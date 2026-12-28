@@ -137,7 +137,11 @@ jobs:
           sudo tar -xpf "$GITHUB_WORKSPACE/deps/ubuntu-base-arm64.tar.gz" -C "$MNT"
 
           echo "=== Installing kernel v7.4 modules and DTB ==="
-          sudo tar -xzf "$GITHUB_WORKSPACE/kernel/modules-${KREL}.tar.gz" -C "$MNT"
+          mkdir -p "$GITHUB_WORKSPACE/deps/modtmp"
+          tar -xzf "$GITHUB_WORKSPACE/kernel/modules-${KREL}.tar.gz" -C "$GITHUB_WORKSPACE/deps/modtmp"
+          sudo mkdir -p "$MNT/usr/lib/modules"
+          sudo cp -a "$GITHUB_WORKSPACE/deps/modtmp/lib/modules/." "$MNT/usr/lib/modules/"
+          rm -rf "$GITHUB_WORKSPACE/deps/modtmp"
           sudo install -Dm644 "$GITHUB_WORKSPACE/kernel/Image.gz-dtb" "$MNT/boot/Image.gz-dtb-${KREL}"
           sudo install -Dm644 "$GITHUB_WORKSPACE/kernel/sm8250-xiaomi-pipa.dtb" "$MNT/boot/sm8250-xiaomi-pipa.dtb"
 
