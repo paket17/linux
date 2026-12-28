@@ -1,6 +1,11 @@
 name: Build Ubuntu 24.04 LTS ARM64 (pipa v7.4)
 
 on:
+  push:
+    branches:
+      - "pipa/7.4"
+    paths:
+      - ".github/workflows/build-ubuntu-pipa.yml"
   workflow_dispatch:
     inputs:
       kernel_run_id:
@@ -56,7 +61,7 @@ jobs:
       - name: Download kernel v7.4 artifact from run
         env:
           GH_TOKEN: ${{ github.token }}
-          RUN_ID: ${{ inputs.kernel_run_id }}
+          RUN_ID: ${{ inputs.kernel_run_id || '52370152324' }}
         run: |
           set -euo pipefail
           mkdir -p "$GITHUB_WORKSPACE/kernel"
@@ -99,10 +104,10 @@ jobs:
 
       - name: Build rootfs and Android boot image
         env:
-          USERNAME: ${{ inputs.username }}
-          PASSWORD: ${{ inputs.password }}
-          HOSTNAME: ${{ inputs.hostname }}
-          IMAGE_SIZE_GB: ${{ inputs.image_size_gb }}
+          USERNAME: ${{ inputs.username || 'user' }}
+          PASSWORD: ${{ inputs.password || 'ubuntu' }}
+          HOSTNAME: ${{ inputs.hostname || 'xiaomi-pipa' }}
+          IMAGE_SIZE_GB: ${{ inputs.image_size_gb || '10' }}
         run: |
           set -euo pipefail
           KREL="$(tr -d '\r\n' < "$GITHUB_WORKSPACE/kernel/kernelrelease.txt")"

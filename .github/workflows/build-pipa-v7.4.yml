@@ -5,6 +5,8 @@ on:
   push:
     branches:
       - "pipa/7.4"
+    paths-ignore:
+      - ".github/workflows/build-ubuntu-pipa.yml"
 
 jobs:
   build-v74:
