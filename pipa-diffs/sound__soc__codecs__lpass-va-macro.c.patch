@@ -8,19 +8,30 @@
  #include <linux/clk-provider.h>
  #include <linux/init.h>
  #include <linux/io.h>
-@@ -1635,8 +1636,14 @@
+@@ -1548,6 +1549,7 @@
+ 	struct va_macro *va;
+ 	void __iomem *base;
+ 	u32 sample_rate = 0;
++	int retries = 20;
+ 	int ret;
+ 	int rpm_ret;
+ 
+@@ -1635,8 +1637,17 @@
  	if (ret)
  		goto err;
  
 -	rpm_ret = pm_runtime_resume_and_get(dev);
-+	for (int retries = 20; retries > 0; retries--) {
++	while (retries--) {
 +		rpm_ret = pm_runtime_resume_and_get(dev);
 +		if (rpm_ret >= 0)
++			break;
++		if (rpm_ret != -EAGAIN && rpm_ret != -EBUSY &&
++		    rpm_ret != -ETIMEDOUT && rpm_ret != -EPROBE_DEFER)
 +			break;
 +		msleep(100);
 +	}
  	if (rpm_ret < 0) {
-+		dev_err(dev, "Failed to resume va macro runtime PM\n");
++		dev_err(dev, "Failed to resume va macro runtime PM: %d\n", rpm_ret);
  		ret = rpm_ret;
  		goto err;
  	}

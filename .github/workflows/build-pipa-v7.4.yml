@@ -119,6 +119,7 @@ jobs:
             debug/patch-report.txt
             debug/precheck.log
             debug/precheck-errors.txt
+            debug/build-full.log
             debug/build-errors.txt
             debug/build-tail.txt
           retention-days: 14
