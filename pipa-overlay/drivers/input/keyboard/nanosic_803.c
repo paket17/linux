@@ -726,6 +726,7 @@ static void nanosic_touch_timer_callback(struct timer_list *t)
 			input_mt_report_slot_state(nanosic_dev->touchpad_input_dev, MT_TOOL_FINGER, 0);
 			input_report_abs(nanosic_dev->touchpad_input_dev, ABS_MT_TRACKING_ID, -1);
 			input_sync(nanosic_dev->touchpad_input_dev);
+			nanosic_dev->slot_mapping[i] = -1;
 		}
 		nanosic_dev->finger_down = false;
 	}
@@ -761,8 +762,16 @@ static void nanosic_handle_touchpad_mt(struct nanosic_803_priv *nanosic_dev, cha
 
 		int slot = nanosic_dev->slot_mapping[i];
 		if (slot == -1) {
+			bool used[3] = {};
+
 			for (int j = 0; j < 3; j++) {
-				if (nanosic_dev->slot_mapping[j] == -1) {
+				int s = nanosic_dev->slot_mapping[j];
+
+				if (s >= 0 && s < 3)
+					used[s] = true;
+			}
+			for (int j = 0; j < 3; j++) {
+				if (!used[j]) {
 					slot = j;
 					nanosic_dev->slot_mapping[i] = slot;
 					break;
@@ -1155,7 +1164,7 @@ static int nanosic_803_probe(struct i2c_client *client)
 
 	ret = request_threaded_irq(nanosic_dev->irq_number,
 		nanosic_irq_handler, nanosic_interrupt_thread_fn,
-		IRQF_TRIGGER_RISING | IRQF_ONESHOT | IRQF_NO_SUSPEND,
+		IRQF_TRIGGER_RISING | IRQF_ONESHOT,
 		"nanosic_irq", nanosic_dev);
 
 	if (ret) {

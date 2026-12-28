@@ -88,8 +88,8 @@ static int pipa_init_sequence(struct nt36532 *ctx)
 	int ret;
 
 	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
-	if (ctx->dsi[0])
-		ctx->dsi[0]->mode_flags |= MIPI_DSI_MODE_LPM;
+	if (ctx->dsi[1])
+		ctx->dsi[1]->mode_flags |= MIPI_DSI_MODE_LPM;
 
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx,  0xff, 0x27);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx,  0xfb, 0x01);

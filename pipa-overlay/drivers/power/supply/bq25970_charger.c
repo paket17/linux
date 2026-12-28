@@ -2024,10 +2024,8 @@ static int bq2597x_charger_probe(struct i2c_client *client)
 
 	bq->typec_psy = power_supply_get_by_name(
 			"tcpm-source-psy-c440000.spmi:pmic@2:typec@1500");
-	if (IS_ERR(bq->typec_psy)) {
-		ret = PTR_ERR(bq->typec_psy);
-		dev_warn(bq->dev, "Failed to get USB Type-C: %d\n", ret);
-		bq->typec_psy = NULL;
+	if (!bq->typec_psy) {
+		dev_warn(bq->dev, "Failed to get USB Type-C supply\n");
 	}
 
 	if (bq->typec_psy) {
