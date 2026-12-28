@@ -143,6 +143,11 @@ static int32_t nvt_bin_header_parser(const u8 *fwdata, size_t fwsize)
 	uint8_t ovly_info = 0;
 	uint8_t find_bin_header = 0;
 
+	if (fwsize < 0x30) {
+		NVT_ERR("invalid firmware size: %zu\n", fwsize);
+		return -EINVAL;
+	}
+
 	/* Find the header size */
 	end = fwdata[0] + (fwdata[1] << 8) + (fwdata[2] << 16) + (fwdata[3] << 24);
 
@@ -456,7 +461,7 @@ static int32_t nvt_write_firmware(const u8 *fwdata, size_t fwsize)
 //				list, name, SRAM_addr, size, BIN_addr);
 
 		/* Check data size */
-		if ((BIN_addr + size) > fwsize) {
+		if (BIN_addr >= fwsize || size >= fwsize - BIN_addr) {
 			NVT_ERR("access range (0x%08X to 0x%08X) is larger than bin size!\n",
 					BIN_addr, BIN_addr + size);
 			ret = -EINVAL;
@@ -495,6 +500,11 @@ static int32_t nvt_check_fw_checksum(void)
 	uint32_t len = partition*4;
 	uint32_t list = 0;
 	int32_t ret = 0;
+
+	if (len + 1 > (NVT_TRANSFER_LEN + 1 + DUMMY_BYTES)) {
+		NVT_ERR("checksum read length %u exceeds buffer size\n", len + 1);
+		return -EINVAL;
+	}
 
 	memset(fwbuf, 0, (len+1));
 

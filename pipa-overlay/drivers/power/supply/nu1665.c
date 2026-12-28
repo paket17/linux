@@ -2055,12 +2055,6 @@ static int nuvolta_1665_download_fw(struct nuvolta_1665_chg *chip,
 	if (exit_key0(chip) < 0)
 		return -1;
 
-	return 0;
-
-err_release_fw:
-	release_firmware(fw);
-	return -1;
-
 	if (exit_key1(chip) < 0)
 		return -1;
 
@@ -2068,6 +2062,10 @@ err_release_fw:
 		return -1;
 
 	return 0;
+
+err_release_fw:
+	release_firmware(fw);
+	return -1;
 }
 
 static int fw_crc_chk(struct nuvolta_1665_chg *chip)
