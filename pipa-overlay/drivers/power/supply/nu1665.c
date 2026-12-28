@@ -1687,11 +1687,6 @@ static int nuvolta_rx1665_irq_request(struct nuvolta_1665_chg *chip)
 		dev_err(chip->dev, "Failed irq = %d ret = %d\n", chip->irq, ret);
 		return ret;
 	}
-	ret = enable_irq_wake(chip->irq);
-	if (ret) {
-		dev_err(chip->dev, "%s: enable request irq is failed\n", __func__);
-		return ret;
-	}
 
 	// config hall3 irq
 	if (!chip->hall3_irq) {
@@ -1708,7 +1703,7 @@ static int nuvolta_rx1665_irq_request(struct nuvolta_1665_chg *chip)
 		return ret;
 	}
 
-	enable_irq_wake(chip->hall3_irq);
+	ret = enable_irq_wake(chip->hall3_irq);
 	if (ret) {
 		dev_err(chip->dev, "%s: enable request hall3 irq is failed\n",
 			    __func__);
@@ -1729,7 +1724,7 @@ static int nuvolta_rx1665_irq_request(struct nuvolta_1665_chg *chip)
 		return ret;
 	}
 
-	enable_irq_wake(chip->hall4_irq);
+	ret = enable_irq_wake(chip->hall4_irq);
 	if (ret) {
 		dev_err(chip->dev, "%s: enable request hall4 irq is failed\n",
 			    __func__);
@@ -1737,30 +1732,6 @@ static int nuvolta_rx1665_irq_request(struct nuvolta_1665_chg *chip)
 	}
 
 	return 0;
-	// config power good irq
-	if (!chip->power_good_irq) {
-		dev_err(chip->dev, "power good irq is wrong = %s \n", __func__);
-		return -EINVAL;
-	}
-
-	ret = devm_request_threaded_irq(
-		&chip->client->dev, chip->power_good_irq, NULL,
-		nuvolta_1665_power_good_handler,
-		(IRQF_TRIGGER_FALLING | IRQF_TRIGGER_RISING | IRQF_ONESHOT),
-		"nuvolta_1665_power_good_irq", chip);
-	if (ret) {
-		dev_err(chip->dev, "Failed irq = %d ret = %d\n", chip->power_good_irq,
-			    ret);
-		return ret;
-	}
-
-	enable_irq_wake(chip->power_good_irq);
-	if (ret) {
-		dev_err(chip->dev, "%s: enable request power good irq is failed\n",
-			    __func__);
-		return ret;
-	}
-	return -EINVAL;
 }
 
 static ssize_t chip_vrect_show(struct device *dev,
@@ -2426,9 +2397,13 @@ static int nuvolta_1665_probe(struct i2c_client *client)
 
 	chip = devm_kzalloc(&client->dev, sizeof(*chip), GFP_KERNEL);
 	if (!chip) {
-		dev_err(chip->dev, "Failed to allocate memory\n");
+		dev_err(&client->dev, "Failed to allocate memory\n");
 		return -ENOMEM;
 	}
+
+	chip->client = client;
+	chip->dev = &client->dev;
+	chip->power_good_gpio = -EINVAL;
 
 	chip->regmap =
 		devm_regmap_init_i2c(client, &nuvolta_1665_regmap_config);
@@ -2437,8 +2412,6 @@ static int nuvolta_1665_probe(struct i2c_client *client)
 		return PTR_ERR(chip->regmap);
 	}
 
-	chip->client = client;
-	chip->dev = &client->dev;
 	chip->fw_update = false;
 	chip->fw_version = 0;
 	chip->ss = 2;
@@ -2479,6 +2452,8 @@ static int nuvolta_1665_probe(struct i2c_client *client)
 	ret = nuvolta_1665_parse_dt(chip);
 	if (ret < 0) {
 		dev_err(chip->dev, "device tree init is failed = %s\n", __func__);
+		g_chip = NULL;
+		pen_notifier_work = NULL;
 		return ret;
 	}
 
@@ -2550,6 +2525,8 @@ error_work:
 error_gpio:
 	cancel_delayed_work_sync(&chip->hall3_irq_work);
 	cancel_delayed_work_sync(&chip->hall4_irq_work);
+	g_chip = NULL;
+	pen_notifier_work = NULL;
 	return ret;
 }
 
@@ -2571,6 +2548,9 @@ static void nuvolta_1665_remove(struct i2c_client *client)
 	cancel_delayed_work_sync(&chip->hall3_irq_work);
 	cancel_delayed_work_sync(&chip->hall4_irq_work);
 	cancel_delayed_work_sync(&chip->wireless_int_work);
+	cancel_delayed_work_sync(&chip->wireless_pg_det_work);
+	cancel_delayed_work_sync(&chip->delay_report_status_work);
+	cancel_delayed_work_sync(&chip->rx_alarm_work);
 	cancel_delayed_work_sync(&chip->chg_monitor_work);
 	cancel_delayed_work_sync(&chip->pen_notifier_work);
 	cancel_delayed_work_sync(&chip->reverse_chg_work);
@@ -2579,6 +2559,8 @@ static void nuvolta_1665_remove(struct i2c_client *client)
 	if (chip->nuvo_psy)
 		power_supply_unregister(chip->nuvo_psy);
 	sysfs_remove_group(&chip->dev->kobj, &rx1665_sysfs_group_attrs);
+	g_chip = NULL;
+	pen_notifier_work = NULL;
 }
 
 static int nuvolta_1665_suspend(struct device *dev)

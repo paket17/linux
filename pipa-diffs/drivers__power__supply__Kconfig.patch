@@ -16,13 +16,14 @@
  
  config CHARGER_BQ25980
  	tristate "TI BQ25980 battery charger driver"
-@@ -1044,6 +1053,18 @@
+@@ -1044,6 +1053,19 @@
  	  Say Y here to enable support for battery charging with SC2731
  	  PMIC chips.
  
 +config FUDA_1665
 +	tristate "fuda1665 wireless Charger"
 +	depends on I2C
++	depends on GPIOLIB || COMPILE_TEST
 +	select REGMAP_I2C
 +	help
 +	  Say Y to include support for fuda1665 wireless Charger.
