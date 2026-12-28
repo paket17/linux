@@ -52,6 +52,8 @@ static inline int pipa_of_get_named_gpio(struct device_node *np,
 	desc = fwnode_gpiod_get_index(of_fwnode_handle(np), con, index,
 				      GPIOD_ASIS, con);
 	if (IS_ERR(desc)) {
+		if (PTR_ERR(desc) != -ENOENT)
+			return PTR_ERR(desc);
 		desc = fwnode_gpiod_get_index(of_fwnode_handle(np), prop, index,
 					      GPIOD_ASIS, prop);
 		if (IS_ERR(desc))
@@ -698,6 +700,8 @@ static int32_t nvt_parse_dt(struct device *dev)
 #endif
 	ts->irq_gpio = of_get_named_gpio(np, "novatek,irq-gpio", 0);
 	NVT_LOG("novatek,irq-gpio=%d\n", ts->irq_gpio);
+	if (ts->irq_gpio < 0)
+		return ts->irq_gpio;
 
 	ts->pen_support = of_property_read_bool(np, "novatek,pen-support");
 	NVT_LOG("novatek,pen-support=%d\n", ts->pen_support);

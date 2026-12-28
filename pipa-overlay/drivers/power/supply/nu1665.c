@@ -50,6 +50,8 @@ static inline int pipa_of_get_named_gpio(struct device_node *np,
 	desc = fwnode_gpiod_get_index(of_fwnode_handle(np), con, index,
 				      GPIOD_ASIS, con);
 	if (IS_ERR(desc)) {
+		if (PTR_ERR(desc) != -ENOENT)
+			return PTR_ERR(desc);
 		desc = fwnode_gpiod_get_index(of_fwnode_handle(np), prop, index,
 					      GPIOD_ASIS, prop);
 		if (IS_ERR(desc))
@@ -2489,19 +2491,19 @@ static int nuvolta_1665_probe(struct i2c_client *client)
 	ret = nuvolta_1665_parse_dt(chip);
 	if (ret < 0) {
 		dev_err(chip->dev, "device tree init is failed = %s\n", __func__);
-		goto error_sysfs;
+		return ret;
 	}
 
 	ret = nuvolta_rx1665_gpio_init(chip);
 	if (ret < 0) {
 		dev_err(chip->dev, "gpio init is failed = %s\n", __func__);
-		goto error_sysfs;
+		goto error_gpio;
 	}
 
 	ret = nuvolta_rx1665_irq_request(chip);
 	if (ret < 0) {
 		dev_err(chip->dev, "irq init is failed = %s\n", __func__);
-		goto error_sysfs;
+		goto error_gpio;
 	}
 
 	schedule_delayed_work(&chip->reverse_dping_state_work, 0);
@@ -2548,13 +2550,16 @@ static int nuvolta_1665_probe(struct i2c_client *client)
 
 error_sysfs:
 	sysfs_remove_group(&chip->dev->kobj, &rx1665_sysfs_group_attrs);
+	cancel_delayed_work_sync(&chip->reverse_dping_state_work);
+	cancel_delayed_work_sync(&chip->reverse_chg_state_work);
+error_gpio:
 	if (chip->irq_gpio > 0)
 		gpio_free(chip->irq_gpio);
 	if (chip->power_good_gpio > 0)
 		gpio_free(chip->power_good_gpio);
 	cancel_delayed_work_sync(&chip->hall3_irq_work);
 	cancel_delayed_work_sync(&chip->hall4_irq_work);
-	return 0;
+	return ret;
 }
 
 static void nuvolta_1665_remove(struct i2c_client *client)

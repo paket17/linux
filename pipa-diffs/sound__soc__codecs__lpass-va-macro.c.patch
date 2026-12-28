@@ -16,7 +16,7 @@
  	int ret;
  	int rpm_ret;
  
-@@ -1635,8 +1637,17 @@
+@@ -1635,8 +1637,18 @@
  	if (ret)
  		goto err;
  
@@ -28,7 +28,8 @@
 +		if (rpm_ret != -EAGAIN && rpm_ret != -EBUSY &&
 +		    rpm_ret != -ETIMEDOUT)
 +			break;
-+		msleep(100);
++		if (retries)
++			msleep(100);
 +	}
  	if (rpm_ret < 0) {
 +		dev_err(dev, "Failed to resume va macro runtime PM: %d\n", rpm_ret);

@@ -82,7 +82,7 @@ jobs:
             sound/soc/qcom/sm8250.o \
             drivers/media/i2c/ov13b10.o \
             drivers/gpu/drm/panel/panel-novatek-nt36532.o \
-            drivers/gpu/drm/msm/dsi/dsi_host.o \
+            drivers/gpu/drm/msm/dsi/dsi_manager.o \
             drivers/input/touchscreen/nt36523/nt36xxx.o \
             drivers/input/keyboard/nanosic_803.o \
             drivers/power/supply/bq25970_charger.o \

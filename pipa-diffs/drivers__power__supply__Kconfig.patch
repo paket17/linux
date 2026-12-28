@@ -39,7 +39,7 @@
  	  in PMI8998 and related PMICs.
  
 +config CHARGER_QCOM_SMB5
-+	tristate "Qualcomm PMI8998 PMIC charger driver"
++	tristate "Qualcomm PM8150B PMIC charger driver"
 +	depends on MFD_SPMI_PMIC
 +	depends on IIO
 +	help
