@@ -1082,7 +1082,8 @@ static int nanosic_803_probe(struct i2c_client *client)
 	// Try to identify the chip
 	if (nanosic_803_read_version(nanosic_dev) <= 0) {
 		dev_err(dev, "Nanosic 803 not found\n");
-		return -ENODEV;
+		ret = -ENODEV;
+		goto err_regulator_disable;
 	}
 
 	// Set up IRQ
@@ -1099,7 +1100,7 @@ static int nanosic_803_probe(struct i2c_client *client)
 
 	if (ret) {
 		dev_err(nanosic_dev->dev, "Failed to request IRQ %d: %d\n", nanosic_dev->irq_number, ret);
-		return ret;
+		goto err_regulator_disable;
 	}
 
 	// Set up touchpad in-activity tracking

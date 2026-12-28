@@ -133,9 +133,13 @@ EXPORT_SYMBOL(pen_charge_state_notifier_unregister_client);
 
 void pen_charge_state_notifier_call_chain(unsigned long val)
 {
-	struct nuvolta_1665_chg *chip = container_of(
-		pen_notifier_work, struct nuvolta_1665_chg, pen_notifier_work);
+	struct nuvolta_1665_chg *chip;
 
+	if (!pen_notifier_work)
+		return;
+
+	chip = container_of(pen_notifier_work, struct nuvolta_1665_chg,
+			    pen_notifier_work);
 	chip->pen_v = NULL;
 	chip->pen_val = val;
 	schedule_delayed_work(&chip->pen_notifier_work, msecs_to_jiffies(0));
@@ -245,6 +249,7 @@ static int rx_set_reverse_boost_enable_gpio(struct nuvolta_1665_chg *chip,
 			dev_err(chip->dev,
 				"%s: unable to reverse_boost_enable_gpio [%d]\n",
 				__func__, chip->reverse_boost_gpio);
+			return ret;
 		}
 
 		ret = gpio_direction_output(chip->reverse_boost_gpio, !!enable);
@@ -281,6 +286,7 @@ static int nuvolta_1665_set_reverse_gpio(struct nuvolta_1665_chg *chip,
 		if (ret) {
 			dev_err(chip->dev, "%s: unable to request tx_on gpio\n",
 				    __func__);
+			return ret;
 		}
 		ret = gpio_direction_output(chip->tx_on_gpio, enable);
 		if (ret) {
@@ -374,7 +380,7 @@ static int nuvolta_1665_get_cep(struct nuvolta_1665_chg *chip, int *cep)
 	if (ret < 0)
 		return ret;
 
-	*cep = read_buf[10];
+	*cep = (s8)read_buf[10];
 	dev_info(chip->dev, "get rx cep: %d\n", *cep);
 
 	return ret;
@@ -564,7 +570,7 @@ static int nuvolta_1665_get_temp(struct nuvolta_1665_chg *chip, int *temp)
 
 	ret = rx1665_write(chip, 0x88, 0x0062);
 	if (ret < 0)
-		return 0;
+		return ret;
 
 	status = nuvolta_1665_check_buffer_ready(chip);
 	if (!status)
@@ -662,7 +668,7 @@ static int nuvolta_1665_get_reverse_soc(struct nuvolta_1665_chg *chip)
 
 	soc = sram_buffer[9];
 
-	if ((soc < 0) || (soc > 0x64)) {
+	if (soc > 0x64) {
 		if (soc == 0xFF) {
 			dev_info(chip->dev, "[reverse] soc is default 0xFF\n");
 			chip->reverse_pen_soc = 0xFF;
@@ -1675,13 +1681,13 @@ static int nuvolta_rx1665_irq_request(struct nuvolta_1665_chg *chip)
 	int ret;
 
 	// config irq
-	if (!chip->irq) {
+	if (chip->irq <= 0) {
 		dev_err(chip->dev, "irq is wrong = %s \n", __func__);
 		return -EINVAL;
 	}
 
 	ret = devm_request_irq(chip->dev, chip->irq, nuvolta_1665_interrupt_handler,
-			       (IRQF_TRIGGER_FALLING | IRQF_ONESHOT),
+			       IRQF_TRIGGER_FALLING,
 			       "nuvolta_1665_chg_stat_irq", chip);
 	if (ret) {
 		dev_err(chip->dev, "Failed irq = %d ret = %d\n", chip->irq, ret);
@@ -1689,9 +1695,10 @@ static int nuvolta_rx1665_irq_request(struct nuvolta_1665_chg *chip)
 	}
 
 	// config hall3 irq
-	if (!chip->hall3_irq) {
+	if (chip->hall3_irq <= 0) {
 		dev_err(chip->dev, "hall3 irq is wrong = %s \n", __func__);
-		return -EINVAL;
+		ret = -EINVAL;
+		goto err_free_irq;
 	}
 
 	ret = devm_request_irq(chip->dev, chip->hall3_irq, nuvolta_1665_hall3_irq_handler,
@@ -1700,19 +1707,20 @@ static int nuvolta_rx1665_irq_request(struct nuvolta_1665_chg *chip)
 	if (ret) {
 		dev_err(chip->dev, "Failed hall3-irq = %d ret = %d\n", chip->hall3_irq,
 			    ret);
-		return ret;
+		goto err_free_irq;
 	}
 
 	ret = enable_irq_wake(chip->hall3_irq);
 	if (ret) {
 		dev_err(chip->dev, "%s: enable request hall3 irq is failed\n",
 			    __func__);
-		return ret;
+		goto err_free_hall3_irq;
 	}
 	// config hall4 irq
-	if (!chip->hall4_irq) {
+	if (chip->hall4_irq <= 0) {
 		dev_err(chip->dev, "hall4 irq is wrong = %s \n", __func__);
-		return -EINVAL;
+		ret = -EINVAL;
+		goto err_disable_hall3_wake;
 	}
 
 	ret = devm_request_irq(chip->dev, chip->hall4_irq, nuvolta_1665_hall4_irq_handler,
@@ -1721,17 +1729,27 @@ static int nuvolta_rx1665_irq_request(struct nuvolta_1665_chg *chip)
 	if (ret) {
 		dev_err(chip->dev, "Failed hall4-irq = %d ret = %d\n", chip->hall4_irq,
 			    ret);
-		return ret;
+		goto err_disable_hall3_wake;
 	}
 
 	ret = enable_irq_wake(chip->hall4_irq);
 	if (ret) {
 		dev_err(chip->dev, "%s: enable request hall4 irq is failed\n",
 			    __func__);
-		return ret;
+		goto err_free_hall4_irq;
 	}
 
 	return 0;
+
+err_free_hall4_irq:
+	devm_free_irq(chip->dev, chip->hall4_irq, chip);
+err_disable_hall3_wake:
+	disable_irq_wake(chip->hall3_irq);
+err_free_hall3_irq:
+	devm_free_irq(chip->dev, chip->hall3_irq, chip);
+err_free_irq:
+	devm_free_irq(chip->dev, chip->irq, chip);
+	return ret;
 }
 
 static ssize_t chip_vrect_show(struct device *dev,
@@ -2470,7 +2488,8 @@ static int nuvolta_1665_probe(struct i2c_client *client)
 	}
 
 	schedule_delayed_work(&chip->reverse_dping_state_work, 0);
-	schedule_delayed_work(&chip->reverse_chg_state_work, 5000);
+	schedule_delayed_work(&chip->reverse_chg_state_work,
+			      msecs_to_jiffies(5000));
 
 	ret = sysfs_create_group(&chip->dev->kobj, &rx1665_sysfs_group_attrs);
 	if (ret < 0) {
@@ -2520,8 +2539,28 @@ static int nuvolta_1665_probe(struct i2c_client *client)
 error_sysfs:
 	sysfs_remove_group(&chip->dev->kobj, &rx1665_sysfs_group_attrs);
 error_work:
+	if (chip->irq > 0)
+		disable_irq(chip->irq);
+	if (chip->hall3_irq > 0) {
+		disable_irq_wake(chip->hall3_irq);
+		disable_irq(chip->hall3_irq);
+	}
+	if (chip->hall4_irq > 0) {
+		disable_irq_wake(chip->hall4_irq);
+		disable_irq(chip->hall4_irq);
+	}
 	cancel_delayed_work_sync(&chip->reverse_dping_state_work);
 	cancel_delayed_work_sync(&chip->reverse_chg_state_work);
+	cancel_delayed_work_sync(&chip->init_detect_work);
+	cancel_delayed_work_sync(&chip->probe_fw_download_work);
+	cancel_delayed_work_sync(&chip->wireless_int_work);
+	cancel_delayed_work_sync(&chip->wireless_pg_det_work);
+	cancel_delayed_work_sync(&chip->delay_report_status_work);
+	cancel_delayed_work_sync(&chip->rx_alarm_work);
+	cancel_delayed_work_sync(&chip->chg_monitor_work);
+	cancel_delayed_work_sync(&chip->pen_notifier_work);
+	cancel_delayed_work_sync(&chip->reverse_chg_work);
+	cancel_delayed_work_sync(&chip->pen_check_work);
 error_gpio:
 	cancel_delayed_work_sync(&chip->hall3_irq_work);
 	cancel_delayed_work_sync(&chip->hall4_irq_work);
@@ -2536,10 +2575,14 @@ static void nuvolta_1665_remove(struct i2c_client *client)
 
 	if (chip->irq > 0)
 		disable_irq(chip->irq);
-	if (chip->hall3_irq > 0)
+	if (chip->hall3_irq > 0) {
+		disable_irq_wake(chip->hall3_irq);
 		disable_irq(chip->hall3_irq);
-	if (chip->hall4_irq > 0)
+	}
+	if (chip->hall4_irq > 0) {
+		disable_irq_wake(chip->hall4_irq);
 		disable_irq(chip->hall4_irq);
+	}
 
 	cancel_delayed_work_sync(&chip->reverse_dping_state_work);
 	cancel_delayed_work_sync(&chip->reverse_chg_state_work);
@@ -2568,7 +2611,13 @@ static int nuvolta_1665_suspend(struct device *dev)
 	struct i2c_client *client = to_i2c_client(dev);
 	struct nuvolta_1665_chg *chip = i2c_get_clientdata(client);
 
-	return enable_irq_wake(chip->irq);
+	if (chip->irq > 0) {
+		int ret = enable_irq_wake(chip->irq);
+
+		if (ret)
+			dev_warn(dev, "Failed to enable irq wake: %d\n", ret);
+	}
+	return 0;
 }
 
 static int nuvolta_1665_resume(struct device *dev)
@@ -2576,7 +2625,13 @@ static int nuvolta_1665_resume(struct device *dev)
 	struct i2c_client *client = to_i2c_client(dev);
 	struct nuvolta_1665_chg *chip = i2c_get_clientdata(client);
 
-	return disable_irq_wake(chip->irq);
+	if (chip->irq > 0) {
+		int ret = disable_irq_wake(chip->irq);
+
+		if (ret)
+			dev_warn(dev, "Failed to disable irq wake: %d\n", ret);
+	}
+	return 0;
 }
 
 static const struct dev_pm_ops nuvolta_1665_pm_ops = {
@@ -2604,6 +2659,7 @@ static const struct of_device_id nuvolta_1665_match_table[] = {
 	},
 	{},
 };
+MODULE_DEVICE_TABLE(of, nuvolta_1665_match_table);
 
 MODULE_DEVICE_TABLE(i2c, nuvolta_1665_id);
 

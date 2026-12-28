@@ -137,7 +137,7 @@ static int bq2597x_mode_data[] = {
 #define IBAT_REG_STATUS_SHIFT			1
 
 #define VBAT_REG_STATUS_MASK		(1 << VBAT_REG_STATUS_SHIFT)
-#define IBAT_REG_STATUS_MASK		(1 << VBAT_REG_STATUS_SHIFT)
+#define IBAT_REG_STATUS_MASK		(1 << IBAT_REG_STATUS_SHIFT)
 
 #define bq_err(fmt, ...)								\
 do {											\
