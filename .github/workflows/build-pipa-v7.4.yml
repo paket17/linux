@@ -104,12 +104,85 @@ jobs:
           print("Patched dsi_host.c cleanly")
           PYEOF
 
+          echo "=== Applying ov13b10.c dvdd/dovdd + OF match cleanly on v7.4 ===" | tee -a "$REPORT"
+          python3 - << 'PYEOF'
+          p = "drivers/media/i2c/ov13b10.c"
+          s = open(p).read()
+          if "struct regulator *dvdd;" not in s:
+              s = s.replace("\tstruct regulator *avdd;\n", "\tstruct regulator *avdd;\n\tstruct regulator *dvdd;\n\tstruct regulator *dovdd;\n", 1)
+          if "regulator_disable(ov13b10->dvdd)" not in s:
+              s = s.replace(
+                  "\tif (ov13b10->avdd)\n\t\tregulator_disable(ov13b10->avdd);\n",
+                  "\tif (ov13b10->avdd)\n\t\tregulator_disable(ov13b10->avdd);\n\tif (ov13b10->dvdd)\n\t\tregulator_disable(ov13b10->dvdd);\n\tif (ov13b10->dovdd)\n\t\tregulator_disable(ov13b10->dovdd);\n",
+                  1
+              )
+          if "ov13b->dvdd = devm_regulator_get_optional" not in s:
+              target = '\t\t\t\t\t     "failed to get avdd regulator\\n");\n\t}\n'
+              add = (
+                  '\n\tov13b->dvdd = devm_regulator_get_optional(ov13b->dev, "dvdd");\n'
+                  '\tif (IS_ERR(ov13b->dvdd)) {\n'
+                  '\t\tret = PTR_ERR(ov13b->dvdd);\n'
+                  '\t\tov13b->dvdd = NULL;\n'
+                  '\t\tif (ret != -ENODEV)\n'
+                  '\t\t\treturn dev_err_probe(ov13b->dev, ret, "failed to get dvdd regulator\\n");\n'
+                  '\t}\n'
+                  '\tov13b->dovdd = devm_regulator_get_optional(ov13b->dev, "dovdd");\n'
+                  '\tif (IS_ERR(ov13b->dovdd)) {\n'
+                  '\t\tret = PTR_ERR(ov13b->dovdd);\n'
+                  '\t\tov13b->dovdd = NULL;\n'
+                  '\t\tif (ret != -ENODEV)\n'
+                  '\t\t\treturn dev_err_probe(ov13b->dev, ret, "failed to get dovdd regulator\\n");\n'
+                  '\t}\n'
+              )
+              if target in s:
+                  s = s.replace(target, target + add, 1)
+          if "ov13b10_of_match" not in s:
+              target = "static struct i2c_driver ov13b10_i2c_driver = {"
+              add = (
+                  "#ifdef CONFIG_OF\n"
+                  "static const struct of_device_id ov13b10_of_match[] = {\n"
+                  "\t{ .compatible = \"ovti,ov13b10\" },\n"
+                  "\t{ /* sentinel */ }\n"
+                  "};\n"
+                  "MODULE_DEVICE_TABLE(of, ov13b10_of_match);\n"
+                  "#endif\n\n"
+              )
+              if target in s:
+                  s = s.replace(target, add + target, 1)
+                  s = s.replace(
+                      "\t\t.acpi_match_table = ACPI_PTR(ov13b10_acpi_ids),\n",
+                      "\t\t.acpi_match_table = ACPI_PTR(ov13b10_acpi_ids),\n\t\t.of_match_table = of_match_ptr(ov13b10_of_match),\n",
+                      1
+                  )
+          open(p, "w").write(s)
+          print("Patched v7.4 ov13b10.c cleanly")
+          PYEOF
+
       - name: Configure kernel (defconfig + sm8250.config)
         run: |
           cd linux-7.4
           make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
           scripts/kconfig/merge_config.sh -m .config arch/arm64/configs/sm8250.config
           make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+
+      - name: Fast pre-check pipa drivers and DTB
+        run: |
+          set -o pipefail
+          cd linux-7.4
+          make -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+            prepare qcom/sm8250-xiaomi-pipa.dtb \
+            sound/soc/codecs/aw88261.o \
+            sound/soc/qcom/sm8250.o \
+            drivers/media/i2c/ov13b10.o \
+            drivers/gpu/drm/panel/panel-novatek-nt36532.o \
+            drivers/gpu/drm/msm/dsi/dsi_host.o \
+            drivers/input/touchscreen/nt36523/nt36xxx.o \
+            drivers/input/keyboard/nanosic_803.o \
+            drivers/power/supply/bq25970_charger.o \
+            drivers/power/supply/nu1665.o \
+            drivers/power/supply/qcom_fg.o \
+            drivers/power/supply/qcom_pm8150b_charger.o \
+            2>&1 | tee "$GITHUB_WORKSPACE/debug/build-full.log"
 
       - name: Build Image.gz, modules, and pipa DTB
         run: |
