@@ -216,6 +216,7 @@ struct nanosic_803_priv {
 	struct work_struct led_work;
 	struct timer_list finger_timer;
 	struct mutex i2c_mutex;
+	spinlock_t touch_lock;
 	int irq_number;
 	char last_pressed_key[5];
 	char last_modifier_state;
@@ -599,6 +600,18 @@ static void nanosic_handle_modifiers(struct nanosic_803_priv *nanosic_dev, char 
 	nanosic_dev->last_modifier_state = modifiers;
 }
 
+static unsigned int nanosic_hid_keycode(unsigned char code)
+{
+	return code < ARRAY_SIZE(hid_to_linux_keycode) ?
+		hid_to_linux_keycode[code] : 0;
+}
+
+static unsigned int nanosic_second_layer_keycode(unsigned char code)
+{
+	return code < ARRAY_SIZE(second_layer_to_linux_keycode) ?
+		second_layer_to_linux_keycode[code] : 0;
+}
+
 static void nanosic_handle_keyboard(struct nanosic_803_priv *nanosic_dev, char *buf)
 {
 	int i, j;
@@ -606,7 +619,8 @@ static void nanosic_handle_keyboard(struct nanosic_803_priv *nanosic_dev, char *
 	int keycode;
 
 	if (!nanosic_dev->keyboard_input_dev) {
-		nanosic_register_keyboard(nanosic_dev);
+		if (nanosic_register_keyboard(nanosic_dev) < 0)
+			return;
 		msleep(100);
 	}
 
@@ -622,14 +636,14 @@ static void nanosic_handle_keyboard(struct nanosic_803_priv *nanosic_dev, char *
 		}
 		if (!found) {
 			dev_dbg(nanosic_dev->dev, "Key pressed: 0x%02X\n", buf[6+i]);
-			keycode = hid_to_linux_keycode[(unsigned char)buf[6+i]];
+			keycode = nanosic_hid_keycode((unsigned char)buf[6+i]);
 			if (nanosic_dev->caps_as_second_layer_key && keycode == KEY_CAPSLOCK) {
 				dev_dbg(nanosic_dev->dev, "Second layer");
 				nanosic_dev->second_layer_active = true;
 				continue;
 			}
 			if (nanosic_dev->second_layer_active)
-				keycode = second_layer_to_linux_keycode[(unsigned char)buf[6+i]];
+				keycode = nanosic_second_layer_keycode((unsigned char)buf[6+i]);
 			input_report_key(nanosic_dev->keyboard_input_dev, keycode, 1);
 			input_sync(nanosic_dev->keyboard_input_dev);
 		}
@@ -645,7 +659,7 @@ static void nanosic_handle_keyboard(struct nanosic_803_priv *nanosic_dev, char *
 		}
 		if (!found) {
 			dev_dbg(nanosic_dev->dev, "Key released: 0x%02X\n", nanosic_dev->last_pressed_key[i]);
-			keycode = hid_to_linux_keycode[(unsigned char)nanosic_dev->last_pressed_key[i]];
+			keycode = nanosic_hid_keycode((unsigned char)nanosic_dev->last_pressed_key[i]);
 			if (nanosic_dev->caps_as_second_layer_key && keycode == KEY_CAPSLOCK) {
 				dev_dbg(nanosic_dev->dev, "First layer");
 				nanosic_dev->second_layer_active = false;
@@ -654,7 +668,7 @@ static void nanosic_handle_keyboard(struct nanosic_803_priv *nanosic_dev, char *
 
 			// release the key from both layers
 			input_report_key(nanosic_dev->keyboard_input_dev, keycode, 0);
-			input_report_key(nanosic_dev->keyboard_input_dev, second_layer_to_linux_keycode[(unsigned char)nanosic_dev->last_pressed_key[i]], 0);
+			input_report_key(nanosic_dev->keyboard_input_dev, nanosic_second_layer_keycode((unsigned char)nanosic_dev->last_pressed_key[i]), 0);
 			input_sync(nanosic_dev->keyboard_input_dev);
 		}
 	}
@@ -664,21 +678,22 @@ static void nanosic_handle_keyboard(struct nanosic_803_priv *nanosic_dev, char *
 static void nanosic_handle_fn_key(struct nanosic_803_priv *nanosic_dev, char *buf)
 {
 	if (!nanosic_dev->keyboard_input_dev) {
-		nanosic_register_keyboard(nanosic_dev);
+		if (nanosic_register_keyboard(nanosic_dev) < 0)
+			return;
 		msleep(100);
 	}
 
 	if (buf[4] != nanosic_dev->last_fn_key) {
 		if (nanosic_dev->last_fn_key != 0x00) {
 			dev_dbg(nanosic_dev->dev, "Key released: 0x%02X\n", nanosic_dev->last_fn_key);
-			input_report_key(nanosic_dev->keyboard_input_dev, hid_to_linux_keycode[(unsigned char)nanosic_dev->last_fn_key], 0);
+			input_report_key(nanosic_dev->keyboard_input_dev, nanosic_hid_keycode((unsigned char)nanosic_dev->last_fn_key), 0);
 			input_sync(nanosic_dev->keyboard_input_dev);
 		}
 		if (buf[4] != 0x00) {
 			dev_dbg(nanosic_dev->dev, "Key pressed: 0x%02X\n", buf[4]);
-			input_report_key(nanosic_dev->keyboard_input_dev, hid_to_linux_keycode[(unsigned char)buf[4]], 1);
+			input_report_key(nanosic_dev->keyboard_input_dev, nanosic_hid_keycode((unsigned char)buf[4]), 1);
 			input_sync(nanosic_dev->keyboard_input_dev);
-		} else if (buf[8] == 0x05 && hid_to_linux_keycode[(unsigned char)buf[11]] == KEY_2 && hid_to_linux_keycode[(unsigned char)buf[12]] == KEY_1) {
+		} else if (buf[8] == 0x05 && nanosic_hid_keycode((unsigned char)buf[11]) == KEY_2 && nanosic_hid_keycode((unsigned char)buf[12]) == KEY_1) {
 			/*
 			 * Use Caps Lock as a second layer key if fn+1+2 was pressed:
 			 * 57  03  4a  06  00  00  00  00  05  00  00  1f  1e  00  00  00  00  00  00  00  00  <...>
@@ -697,9 +712,11 @@ static void nanosic_touch_timer_callback(struct timer_list *t)
 {
 	struct nanosic_803_priv *nanosic_dev = timer_container_of(nanosic_dev, t, finger_timer);
 
+	spin_lock(&nanosic_dev->touch_lock);
 	if (nanosic_dev->finger_down) {
 		if (!nanosic_dev->touchpad_input_dev) {
 			nanosic_dev->finger_down = false;
+			spin_unlock(&nanosic_dev->touch_lock);
 			return;
 		}
 		for (int i = 0; i < 3; i++) {
@@ -712,17 +729,21 @@ static void nanosic_touch_timer_callback(struct timer_list *t)
 		}
 		nanosic_dev->finger_down = false;
 	}
+	spin_unlock(&nanosic_dev->touch_lock);
 }
 
 static void nanosic_handle_touchpad_mt(struct nanosic_803_priv *nanosic_dev, char *buf)
 {
 	int finger_id, x, y;
+	unsigned long flags;
 
 	if (!nanosic_dev->touchpad_input_dev) {
-		nanosic_register_touchpad(nanosic_dev);
+		if (nanosic_register_touchpad(nanosic_dev) < 0)
+			return;
 		msleep(100);
 	}
 
+	spin_lock_irqsave(&nanosic_dev->touch_lock, flags);
 	for (int i = 0; i < 3; i++) {
 		int offset = 6 + (i * 6);
 		finger_id = buf[offset];
@@ -766,6 +787,7 @@ static void nanosic_handle_touchpad_mt(struct nanosic_803_priv *nanosic_dev, cha
 
 	nanosic_dev->finger_down = true;
 	nanosic_dev->last_touch_time = jiffies;
+	spin_unlock_irqrestore(&nanosic_dev->touch_lock, flags);
 	mod_timer(&nanosic_dev->finger_timer, jiffies + msecs_to_jiffies(TOUCH_TIMEOUT_MS));
 }
 
@@ -1104,6 +1126,7 @@ static int nanosic_803_probe(struct i2c_client *client)
 	nanosic_dev->regmap = map;
 
 	mutex_init(&nanosic_dev->i2c_mutex);
+	spin_lock_init(&nanosic_dev->touch_lock);
 
 	i2c_set_clientdata(client, nanosic_dev);
 
