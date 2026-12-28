@@ -216,7 +216,7 @@ struct nanosic_803_priv {
 	struct work_struct led_work;
 	struct timer_list finger_timer;
 	struct mutex i2c_mutex;
-	unsigned int irq_number;
+	int irq_number;
 	char last_pressed_key[5];
 	char last_modifier_state;
 	char last_fn_key;
@@ -261,7 +261,7 @@ static void nanosic_print_cmd(struct nanosic_803_priv *nanosic_dev, char *prefix
  */
 static int nanosic_send_command(struct nanosic_803_priv *nanosic_dev, char *cmd, size_t cmd_size)
 {
-	char cmd_buf[I2C_DATA_LENGTH_WRITE];
+	char cmd_buf[I2C_DATA_LENGTH_WRITE] = {};
 	char *cmd_name;
 	int checksum = 0;
 	int i = 0;
@@ -299,10 +299,16 @@ static int nanosic_send_command(struct nanosic_803_priv *nanosic_dev, char *cmd,
 		return -EINVAL;
 	}
 
+	if (length_total > cmd_size) {
+		dev_err(nanosic_dev->dev, "Calculated total length (%d bytes) exceeds command size (%zu bytes)\n",
+			length_total, cmd_size);
+		return -EINVAL;
+	}
+
 	memcpy(cmd_buf, cmd, cmd_size);
 
 	for (i = 2; i < length_total - 1; i++)
-		checksum += cmd[i];
+		checksum += cmd_buf[i];
 
 	cmd_buf[length_total - 1] = checksum;
 
@@ -443,7 +449,7 @@ static int nanosic_register_keyboard(struct nanosic_803_priv *nanosic_dev)
 	}
 
 	// Allocating keyboard device
-	keyboard_input_dev = devm_input_allocate_device(nanosic_dev->dev);
+	keyboard_input_dev = input_allocate_device();
 	if (!keyboard_input_dev) {
 		ret = -ENOMEM;
 		dev_err(nanosic_dev->dev, "could not allocate keyboard input device: %d\n", ret);
@@ -469,11 +475,14 @@ static int nanosic_register_keyboard(struct nanosic_803_priv *nanosic_dev)
 		set_bit(i, keyboard_input_dev->keybit);
 
 	// Registering keyboard device
-	nanosic_dev->keyboard_input_dev = keyboard_input_dev;
-	ret = input_register_device(nanosic_dev->keyboard_input_dev);
-	if (ret)
+	ret = input_register_device(keyboard_input_dev);
+	if (ret) {
 		dev_err(nanosic_dev->dev, "failed to register input device: %d\n", ret);
-	return ret;
+		input_free_device(keyboard_input_dev);
+		return ret;
+	}
+	nanosic_dev->keyboard_input_dev = keyboard_input_dev;
+	return 0;
 }
 
 static int nanosic_register_touchpad(struct nanosic_803_priv *nanosic_dev)
@@ -499,7 +508,7 @@ static int nanosic_register_touchpad(struct nanosic_803_priv *nanosic_dev)
 	}
 
 	// Allocating touchpad device
-	touchpad_input_dev = devm_input_allocate_device(nanosic_dev->dev);
+	touchpad_input_dev = input_allocate_device();
 	if (!touchpad_input_dev) {
 		pr_err("Failed to allocate touchpad input device\n");
 		return -ENOMEM;
@@ -515,6 +524,7 @@ static int nanosic_register_touchpad(struct nanosic_803_priv *nanosic_dev)
 	ret = input_mt_init_slots(touchpad_input_dev, 3, INPUT_MT_POINTER);
 	if (ret) {
 		dev_err(nanosic_dev->dev, "Failed to initialize MT slots: %d\n", ret);
+		input_free_device(touchpad_input_dev);
 		return ret;
 	}
 
@@ -531,11 +541,14 @@ static int nanosic_register_touchpad(struct nanosic_803_priv *nanosic_dev)
 	input_set_drvdata(touchpad_input_dev, nanosic_dev);
 
 	// Registering touchpad device
-	nanosic_dev->touchpad_input_dev = touchpad_input_dev;
-	ret = input_register_device(nanosic_dev->touchpad_input_dev);
-	if (ret)
+	ret = input_register_device(touchpad_input_dev);
+	if (ret) {
 		dev_err(nanosic_dev->dev, "failed to register input device: %d\n", ret);
-	return ret;
+		input_free_device(touchpad_input_dev);
+		return ret;
+	}
+	nanosic_dev->touchpad_input_dev = touchpad_input_dev;
+	return 0;
 }
 
 
@@ -555,6 +568,8 @@ static void nanosic_handle_hall(struct nanosic_803_priv *nanosic_dev, char *buf)
 				nanosic_dev->keyboard_input_dev = NULL;
 			}
 			if (nanosic_dev->touchpad_input_dev) {
+				timer_delete_sync(&nanosic_dev->finger_timer);
+				nanosic_dev->finger_down = false;
 				input_unregister_device(nanosic_dev->touchpad_input_dev);
 				nanosic_dev->touchpad_input_dev = NULL;
 			}
@@ -683,14 +698,20 @@ static void nanosic_touch_timer_callback(struct timer_list *t)
 	struct nanosic_803_priv *nanosic_dev = timer_container_of(nanosic_dev, t, finger_timer);
 
 	if (nanosic_dev->finger_down) {
-		for (int i = 0; i<3; i++) {
+		if (!nanosic_dev->touchpad_input_dev) {
+			nanosic_dev->finger_down = false;
+			return;
+		}
+		for (int i = 0; i < 3; i++) {
+			if (nanosic_dev->slot_mapping[i] < 0)
+				continue;
 			input_mt_slot(nanosic_dev->touchpad_input_dev, nanosic_dev->slot_mapping[i]);
 			input_mt_report_slot_state(nanosic_dev->touchpad_input_dev, MT_TOOL_FINGER, 0);
 			input_report_abs(nanosic_dev->touchpad_input_dev, ABS_MT_TRACKING_ID, -1);
 			input_sync(nanosic_dev->touchpad_input_dev);
 		}
-        nanosic_dev->finger_down = false;
-    }
+		nanosic_dev->finger_down = false;
+	}
 }
 
 static void nanosic_handle_touchpad_mt(struct nanosic_803_priv *nanosic_dev, char *buf)

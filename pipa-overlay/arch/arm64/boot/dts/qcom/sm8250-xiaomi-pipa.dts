@@ -252,7 +252,7 @@
 	};
 
 	reserved-memory {
-		xbl_aop_mem: xbl-aop@80700000 {
+		xbl_aop_mem: xbl-aop@80600000 {
 			reg = <0x0 0x80600000 0x0 0x260000>;
 			no-map;
 		};
@@ -790,7 +790,7 @@
 		reset-gpios = <&tlmm 141 GPIO_ACTIVE_LOW>;
 		sleep-gpios = <&tlmm 155 GPIO_ACTIVE_LOW>;
 		vdd-gpios = <&tlmm 127 GPIO_ACTIVE_HIGH>;
-		irq-gpios = <&tlmm 100 IRQ_TYPE_EDGE_RISING>;
+		irq-gpios = <&tlmm 100 GPIO_ACTIVE_HIGH>;
 		touchpad-resolution-x = <2879>;
 		touchpad-resolution-y = <1799>;
 		vdd_1v8-supply = <&vreg_l4c_1p8>;
@@ -893,7 +893,7 @@
 		compatible = "ti,bq2597x-standalone";
 		reg = <0x66>;
 		interrupt-parent = <&tlmm>;
-		interrupts = <68 0x2002>;
+		interrupts = <68 IRQ_TYPE_EDGE_FALLING>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&bq2597x_master_int_default>;
 		/*ti,bq2597x,bat-ovp-disable;*/
@@ -951,7 +951,7 @@
 
 		spi-max-frequency = <19200000>;	//4800000,9600000,15000000,19200000
 		//interrupts-extended = <&tlmm 39 0x2001>;
-		novatek,irq-gpio = <&tlmm 39 0x2001>;
+		novatek,irq-gpio = <&tlmm 39 GPIO_ACTIVE_HIGH>;
 		novatek,swrst-n8-addr = <0x03F0FE>;
 
 		novatek,pen-support;

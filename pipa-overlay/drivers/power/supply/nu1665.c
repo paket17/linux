@@ -2353,7 +2353,7 @@ static int nu1665_get_prop(struct power_supply *psy,
 			break;
 		}
 		rc = nuvolta_1665_get_temp(chip, &temp);
-		if (rc > 0)
+		if (!rc)
 			val->intval = temp;
 		else
 			val->intval = 0;

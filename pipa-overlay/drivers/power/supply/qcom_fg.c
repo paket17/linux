@@ -6,6 +6,7 @@
 #include <linux/kernel.h>
 #include <linux/math64.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of_address.h>
 #include <linux/of_device.h>
 #include <linux/of_irq.h>
@@ -98,8 +99,8 @@ struct qcom_fg_chip {
 	struct completion sram_access_revoked;
 	struct workqueue_struct *sram_wq;
 	struct delayed_work sram_release_access_work;
-	spinlock_t sram_request_lock;
-	spinlock_t sram_rw_lock;
+	struct mutex sram_request_lock;
+	struct mutex sram_rw_lock;
 	int sram_requests;
 };
 
@@ -223,7 +224,7 @@ static int qcom_fg_sram_request_access(struct qcom_fg_chip *chip)
 	bool sram_accessible;
 	int ret;
 
-	spin_lock(&chip->sram_request_lock);
+	mutex_lock(&chip->sram_request_lock);
 
 	sram_accessible = qcom_fg_sram_check_access(chip);
 
@@ -237,14 +238,14 @@ static int qcom_fg_sram_request_access(struct qcom_fg_chip *chip)
 			dev_err(chip->dev,
 				"Failed to set SRAM access request bit: %d\n", ret);
 
-			spin_unlock(&chip->sram_request_lock);
+			mutex_unlock(&chip->sram_request_lock);
 			return ret;
 		}
 	}
 
 	chip->sram_requests++;
 
-	spin_unlock(&chip->sram_request_lock);
+	mutex_unlock(&chip->sram_request_lock);
 
 	/* Wait to get access to SRAM, and try again if interrupted */
 	do {
@@ -256,9 +257,9 @@ static int qcom_fg_sram_request_access(struct qcom_fg_chip *chip)
 	if (ret <= 0) {
 		ret = -ETIMEDOUT;
 
-		spin_lock(&chip->sram_request_lock);
+		mutex_lock(&chip->sram_request_lock);
 		chip->sram_requests--;
-		spin_unlock(&chip->sram_request_lock);
+		mutex_unlock(&chip->sram_request_lock);
 	} else {
 		ret = 0;
 
@@ -276,7 +277,7 @@ static int qcom_fg_sram_request_access(struct qcom_fg_chip *chip)
  */
 static void qcom_fg_sram_release_access(struct qcom_fg_chip *chip)
 {
-	spin_lock(&chip->sram_request_lock);
+	mutex_lock(&chip->sram_request_lock);
 
 	chip->sram_requests--;
 
@@ -290,7 +291,7 @@ static void qcom_fg_sram_release_access(struct qcom_fg_chip *chip)
 		queue_delayed_work(chip->sram_wq, &chip->sram_release_access_work,
 			msecs_to_jiffies(SRAM_ACCESS_RELEASE_DELAY_MS));
 
-	spin_unlock(&chip->sram_request_lock);
+	mutex_unlock(&chip->sram_request_lock);
 }
 
 static void qcom_fg_sram_release_access_worker(struct work_struct *work)
@@ -301,7 +302,7 @@ static void qcom_fg_sram_release_access_worker(struct work_struct *work)
 
 	chip = container_of(work, struct qcom_fg_chip, sram_release_access_work.work);
 
-	spin_lock(&chip->sram_request_lock);
+	mutex_lock(&chip->sram_request_lock);
 
 	/* Request access release if there are still no access requests */
 	if(chip->sram_requests == 0) {
@@ -309,7 +310,7 @@ static void qcom_fg_sram_release_access_worker(struct work_struct *work)
 		wait = true;
 	}
 
-	spin_unlock(&chip->sram_request_lock);
+	mutex_unlock(&chip->sram_request_lock);
 
 	if(!wait)
 		return;
@@ -372,7 +373,7 @@ static int qcom_fg_sram_read(struct qcom_fg_chip *chip,
 		return ret;
 	}
 
-	spin_lock(&chip->sram_rw_lock);
+	mutex_lock(&chip->sram_rw_lock);
 
 	dev_vdbg(chip->dev,
 		"Reading address 0x%x with offset %d of length %d from SRAM",
@@ -406,7 +407,7 @@ static int qcom_fg_sram_read(struct qcom_fg_chip *chip,
 		offset = 0;
 	}
 out:
-	spin_unlock(&chip->sram_rw_lock);
+	mutex_unlock(&chip->sram_rw_lock);
 	qcom_fg_sram_release_access(chip);
 
 	return ret;
@@ -433,7 +434,7 @@ static int qcom_fg_sram_write(struct qcom_fg_chip *chip,
 		return ret;
 	}
 
-	spin_lock(&chip->sram_rw_lock);
+	mutex_lock(&chip->sram_rw_lock);
 
 	dev_vdbg(chip->dev,
 		"Wrtiting address 0x%x with offset %d of length %d to SRAM",
@@ -467,7 +468,7 @@ static int qcom_fg_sram_write(struct qcom_fg_chip *chip,
 		offset = 0;
 	}
 out:
-	spin_unlock(&chip->sram_rw_lock);
+	mutex_unlock(&chip->sram_rw_lock);
 	qcom_fg_sram_release_access(chip);
 
 	return ret;
@@ -1266,8 +1267,8 @@ static int qcom_fg_probe(struct platform_device *pdev)
 		if (ret)
 			return ret;
 
-		spin_lock_init(&chip->sram_request_lock);
-		spin_lock_init(&chip->sram_rw_lock);
+		mutex_init(&chip->sram_request_lock);
+		mutex_init(&chip->sram_rw_lock);
 		chip->sram_requests = 0;
 
 		ret = devm_request_threaded_irq(chip->dev, irq, NULL,

@@ -991,9 +991,7 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 			input_w = (uint32_t)(point_data[position + 5]);
 			if (input_w == 0)
 				input_w = 1;
-			input_p = (uint32_t)(point_data[1 + 98 + i]);
-			if (input_p == 0)
-				input_p = 1;
+			input_p = 1;
 
 #if MT_PROTOCOL_B
 			press_id[input_id - 1] = 1;
@@ -1505,7 +1503,6 @@ NVT_LOG("Hi2\n");
 	ts->pen_is_charge = false;
 
 	ts->lkdown_readed =false;
-	pm_stay_awake(&client->dev);
 
 	ts->ic_state = NVT_IC_INIT;
 	ts->dev_pm_suspend = false;
@@ -1580,7 +1577,6 @@ err_create_nvt_esd_check_wq_failed:
 err_create_nvt_fwu_wq_failed:
 
 #endif
-	pm_relax(&client->dev);
 	if (client->irq > 0)
 		free_irq(client->irq, ts);
 err_int_request_failed:
@@ -1670,7 +1666,6 @@ static void nvt_ts_remove(struct spi_device *client)
 #endif
 
 	nvt_irq_enable(false);
-	pm_relax(&client->dev);
 	if (client->irq > 0)
 		free_irq(client->irq, ts);
 
@@ -1848,12 +1843,14 @@ return:
 static int32_t nvt_ts_resume(struct device *dev)
 {
 	int ret = 0;
+	bool was_suspended;
 	if (bTouchIsAwake) {
 		NVT_LOG("Touch is already resume\n");
 		return 0;
 	}
 
-	if (ts->dev_pm_suspend)
+	was_suspended = ts->dev_pm_suspend;
+	if (was_suspended)
 		pm_stay_awake(dev);
 
 	mutex_lock(&ts->lock);
@@ -1898,7 +1895,7 @@ static int32_t nvt_ts_resume(struct device *dev)
 		NVT_LOG("execute delayed command, set double click wakeup %d\n", ts->db_wakeup);
 	}
 
-	if (ts->dev_pm_suspend)
+	if (was_suspended)
 		pm_relax(dev);
 	NVT_LOG("end\n");
 
