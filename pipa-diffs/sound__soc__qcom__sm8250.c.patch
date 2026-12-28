@@ -10,7 +10,7 @@
  
  struct sm8250_snd_data {
  	bool stream_prepared[AFE_PORT_MAX];
-@@ -65,6 +68,29 @@
+@@ -65,6 +68,40 @@
  
  }
  
@@ -19,28 +19,39 @@
 +{
 +	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
 +	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
++	struct snd_soc_dai *codec_dai;
 +	int channels = params_channels(params);
 +	const int slots = 8;
 +	const int slot_width = 32;
-+	int ret;
++	int ret, j;
 +
 +	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
 +		ret = snd_soc_dai_set_tdm_slot(cpu_dai, 0, 0x0f, slots, slot_width);
 +		if (ret < 0)
 +			return ret;
++		for_each_rtd_codec_dais(rtd, j, codec_dai) {
++			ret = snd_soc_dai_set_tdm_slot(codec_dai, 0, 0x0f, slots, slot_width);
++			if (ret < 0)
++				return ret;
++		}
 +		return snd_soc_dai_set_channel_map(cpu_dai, 0, NULL, channels, tdm_slot_offset);
 +	}
 +
 +	ret = snd_soc_dai_set_tdm_slot(cpu_dai, 0xf, 0, slots, slot_width);
 +	if (ret < 0)
 +		return ret;
++	for_each_rtd_codec_dais(rtd, j, codec_dai) {
++		ret = snd_soc_dai_set_tdm_slot(codec_dai, 0xf, 0, slots, slot_width);
++		if (ret < 0)
++			return ret;
++	}
 +	return snd_soc_dai_set_channel_map(cpu_dai, channels, tdm_slot_offset, 0, NULL);
 +}
 +
  static int sm8250_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
  				     struct snd_pcm_hw_params *params)
  {
-@@ -73,9 +99,17 @@
+@@ -73,9 +110,17 @@
  	struct snd_interval *channels = hw_param_interval(params,
  					SNDRV_PCM_HW_PARAM_CHANNELS);
  	struct snd_mask *fmt = hw_param_mask(params, SNDRV_PCM_HW_PARAM_FORMAT);
@@ -59,7 +70,7 @@
  	snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S16_LE);
  
  	return 0;
-@@ -88,6 +122,7 @@
+@@ -88,6 +133,7 @@
  	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
  	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
  	struct snd_soc_dai *codec_dai = snd_soc_rtd_to_codec(rtd, 0);
@@ -67,7 +78,7 @@
  
  	switch (cpu_dai->id) {
  	case PRIMARY_MI2S_RX:
-@@ -146,11 +181,49 @@
+@@ -146,11 +192,42 @@
  		snd_soc_dai_set_fmt(cpu_dai, fmt);
  		snd_soc_dai_set_fmt(codec_dai, codec_dai_fmt);
  		break;
@@ -84,13 +95,6 @@
 +			ret = snd_soc_dai_set_fmt(codec_dai, codec_dai_fmt);
 +			if (ret < 0) {
 +				dev_err(rtd->dev, "TDM fmt err:%d\n", ret);
-+				return ret;
-+			}
-+			ret = snd_soc_dai_set_sysclk(codec_dai, 0,
-+						     TDM_BCLK_RATE,
-+						     SNDRV_PCM_STREAM_PLAYBACK);
-+			if (ret < 0) {
-+				dev_err(rtd->dev, "TDM codec sysclk err:%d\n", ret);
 +				return ret;
 +			}
 +		}
@@ -117,7 +121,7 @@
  }
  
  static int sm8250_snd_prepare(struct snd_pcm_substream *substream)
-@@ -174,6 +247,7 @@
+@@ -174,6 +251,7 @@
  static const struct snd_soc_ops sm8250_be_ops = {
  	.startup = sm8250_snd_startup,
  	.shutdown = qcom_snd_sdw_shutdown,

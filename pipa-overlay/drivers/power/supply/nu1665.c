@@ -1079,6 +1079,7 @@ static void nuvolta_1665_wireless_int_work(struct work_struct *work)
 
 exit:
 	mutex_unlock(&chip->wireless_chg_int_lock);
+	pm_relax(chip->dev);
 	return;
 }
 
@@ -1878,6 +1879,12 @@ static int nuvolta_1665_download_fw_data(struct nuvolta_1665_chg *chip,
 		return ret;
 	}
 
+	if (fw_data_length <= 0 || (fw_data_length % 4)) {
+		dev_err(chip->dev, "[%s] invalid fw data length: %d\n",
+			__func__, fw_data_length);
+		return -EINVAL;
+	}
+
 	for (i = 0; i < fw_data_length; i += 4) {
 		if (__1st_word) {
 			__1st_word = 0;
@@ -2030,13 +2037,13 @@ static int nuvolta_1665_download_fw(struct nuvolta_1665_chg *chip,
 	dev_info(chip->dev, "[%s] fw data length: %d\n", __func__, fw_data_length);
 
 	if (key_open(chip) < 0)
-		return -1;
+		goto err_release_fw;
 
 	if (write_key0(chip) < 0)
-		return -1;
+		goto err_release_fw;
 
 	if (write_key1(chip) < 0)
-		return -1;
+		goto err_release_fw;
 
 	ret = nuvolta_1665_download_fw_data(chip, fw_data, fw_data_length);
 	release_firmware(fw);
@@ -2047,6 +2054,12 @@ static int nuvolta_1665_download_fw(struct nuvolta_1665_chg *chip,
 
 	if (exit_key0(chip) < 0)
 		return -1;
+
+	return 0;
+
+err_release_fw:
+	release_firmware(fw);
+	return -1;
 
 	if (exit_key1(chip) < 0)
 		return -1;
