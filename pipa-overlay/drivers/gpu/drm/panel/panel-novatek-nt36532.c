@@ -579,11 +579,12 @@ static int nt36532_probe(struct mipi_dsi_device *dsi)
 
 		/* This panel only supports DSC; unconditionally enable it */
 		ctx->dsi[i]->dsc = &ctx->dsc;
-		ctx->dsi[i]->dsc_slice_per_pkt = 2;
 
 		ctx->dsi[i]->lanes = 4;
 		ctx->dsi[i]->format = MIPI_DSI_FMT_RGB888;
-		ctx->dsi[i]->mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_CLOCK_NON_CONTINUOUS;
+		ctx->dsi[i]->mode_flags = MIPI_DSI_MODE_VIDEO |
+					  MIPI_DSI_CLOCK_NON_CONTINUOUS |
+					  MIPI_DSI_MODE_DSC_ALL_SLICES_IN_PKT;
 
 		ret = devm_mipi_dsi_attach(dev, ctx->dsi[i]);
 		if (ret < 0) {

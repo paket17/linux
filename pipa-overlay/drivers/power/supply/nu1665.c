@@ -39,10 +39,12 @@ static inline int pipa_of_get_named_gpio(struct device_node *np,
 	char con[64];
 	size_t len;
 
-	/* fwnode_gpiod_get_index expects con_id without trailing -gpio/_gpio */
+	/* fwnode_gpiod_get_index expects con_id without trailing -gpios/-gpio/_gpio */
 	strscpy(con, prop, sizeof(con));
 	len = strlen(con);
-	if (len > 5 && (!strcmp(con + len - 5, "-gpio") || !strcmp(con + len - 5, "_gpio")))
+	if (len > 6 && !strcmp(con + len - 6, "-gpios"))
+		con[len - 6] = '\0';
+	else if (len > 5 && (!strcmp(con + len - 5, "-gpio") || !strcmp(con + len - 5, "_gpio")))
 		con[len - 5] = '\0';
 
 	desc = fwnode_gpiod_get_index(of_fwnode_handle(np), con, index,
@@ -1546,7 +1548,7 @@ static int nuvolta_1665_parse_dt(struct nuvolta_1665_chg *chip)
 		return -EINVAL;
 	}
 
-	chip->tx_on_gpio = of_get_named_gpio(node, "reverse_chg_ovp_gpio", 0);
+	chip->tx_on_gpio = of_get_named_gpio(node, "reverse-chg-ovp-gpios", 0);
 	dev_err(chip->dev, "[%s] print tx_on gpio %d\n", __func__, chip->tx_on_gpio);
 	if (!gpio_is_valid(chip->tx_on_gpio)) {
 		dev_err(chip->dev, "[%s] fail_tx_on gpio %d\n", __func__,
@@ -1554,7 +1556,7 @@ static int nuvolta_1665_parse_dt(struct nuvolta_1665_chg *chip)
 		return -EINVAL;
 	}
 
-	chip->irq_gpio = of_get_named_gpio(node, "rx_irq_gpio", 0);
+	chip->irq_gpio = of_get_named_gpio(node, "rx-irq-gpios", 0);
 	dev_err(chip->dev, "[%s] print irq_gpio %d\n", __func__, chip->irq_gpio);
 	if (!gpio_is_valid(chip->irq_gpio)) {
 		dev_err(chip->dev, "[%s] fail_irq_gpio %d\n", __func__,
@@ -1563,7 +1565,7 @@ static int nuvolta_1665_parse_dt(struct nuvolta_1665_chg *chip)
 	}
 
 	chip->reverse_boost_gpio =
-		of_get_named_gpio(node, "reverse_boost_gpio", 0);
+		of_get_named_gpio(node, "reverse-boost-gpios", 0);
 	dev_err(chip->dev, "[%s] print reverse_boost_gpio %d\n", __func__,
 		    chip->reverse_boost_gpio);
 	if (!gpio_is_valid(chip->reverse_boost_gpio)) {
@@ -1572,7 +1574,7 @@ static int nuvolta_1665_parse_dt(struct nuvolta_1665_chg *chip)
 		return -EINVAL;
 	}
 
-	chip->hall3_gpio = of_get_named_gpio(node, "hall,int3", 0);
+	chip->hall3_gpio = of_get_named_gpio(node, "hall,int3-gpios", 0);
 	dev_err(chip->dev, "[%s] print chip->hall3_gpio %d\n", __func__,
 		    chip->hall3_gpio);
 	if ((!gpio_is_valid(chip->hall3_gpio))) {
@@ -1581,7 +1583,7 @@ static int nuvolta_1665_parse_dt(struct nuvolta_1665_chg *chip)
 		return -EINVAL;
 	}
 
-	chip->hall4_gpio = of_get_named_gpio(node, "hall,int4", 0);
+	chip->hall4_gpio = of_get_named_gpio(node, "hall,int4-gpios", 0);
 	dev_err(chip->dev, "[%s] print chip->hall4_gpio %d\n", __func__,
 		    chip->hall4_gpio);
 	if ((!gpio_is_valid(chip->hall4_gpio))) {

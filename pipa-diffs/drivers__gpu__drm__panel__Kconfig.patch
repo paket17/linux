@@ -1,12 +1,9 @@
-diff --git a/drivers/gpu/drm/panel/Kconfig b/drivers/gpu/drm/panel/Kconfig
-index 407c5f6a2..996e7731a 100644
 --- a/drivers/gpu/drm/panel/Kconfig
 +++ b/drivers/gpu/drm/panel/Kconfig
-@@ -520,6 +520,16 @@ config DRM_PANEL_NOVATEK_NT36523
- 	  around the Novatek NT36523 display controller, such as some
+@@ -677,6 +677,16 @@
  	  Boe panels used in Xiaomi Mi Pad 5 and 5 Pro tablets.
  
-+config DRM_PANEL_NOVATEK_NT36532
+ config DRM_PANEL_NOVATEK_NT36532
 +	tristate "Novatek NT36532 panel driver"
 +	depends on OF
 +	depends on DRM_MIPI_DSI
@@ -16,6 +13,7 @@ index 407c5f6a2..996e7731a 100644
 +	  around the Novatek NT36532 display controller, such as some
 +	  panels used in Xiaomi Pad 6 tablets.
 +
- config DRM_PANEL_NOVATEK_NT36672A
- 	tristate "Novatek NT36672A DSI panel"
++config DRM_PANEL_NOVATEK_NT36532
+ 	tristate "Novatek NT36532-based MIPI-DSI panels"
  	depends on OF
+ 	depends on DRM_MIPI_DSI

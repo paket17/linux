@@ -1,31 +1,26 @@
-diff --git a/sound/soc/codecs/lpass-va-macro.c b/sound/soc/codecs/lpass-va-macro.c
-index 92c177b82..1cde40fbf 100644
 --- a/sound/soc/codecs/lpass-va-macro.c
 +++ b/sound/soc/codecs/lpass-va-macro.c
-@@ -1504,6 +1504,7 @@ static int va_macro_probe(struct platform_device *pdev)
- 	struct va_macro *va;
- 	void __iomem *base;
- 	u32 sample_rate = 0;
-+	int macro_clk_enable_retries = 20;
- 	int ret;
+@@ -3,6 +3,7 @@
  
- 	va = devm_kzalloc(dev, sizeof(*va), GFP_KERNEL);
-@@ -1572,9 +1573,16 @@ static int va_macro_probe(struct platform_device *pdev)
- 		clk_set_rate(va->npl, 2 * VA_MACRO_MCLK_FREQ);
- 	}
+ #include <linux/bitfield.h>
+ #include <linux/clk.h>
++#include <linux/delay.h>
+ #include <linux/clk-provider.h>
+ #include <linux/init.h>
+ #include <linux/io.h>
+@@ -1635,8 +1636,14 @@
+ 	if (ret)
+ 		goto err;
  
--	ret = clk_prepare_enable(va->macro);
--	if (ret)
-+	while (macro_clk_enable_retries--) {
-+		ret = clk_prepare_enable(va->macro);
-+		if (!ret)
+-	rpm_ret = pm_runtime_resume_and_get(dev);
++	for (int retries = 20; retries > 0; retries--) {
++		rpm_ret = pm_runtime_resume_and_get(dev);
++		if (rpm_ret >= 0)
 +			break;
 +		msleep(100);
 +	}
-+	if (ret) {
-+		dev_err(dev, "Failed to enable va macro clock\n");
+ 	if (rpm_ret < 0) {
++		dev_err(dev, "Failed to resume va macro runtime PM\n");
+ 		ret = rpm_ret;
  		goto err;
-+	}
- 
- 	ret = clk_prepare_enable(va->dcodec);
- 	if (ret)
+ 	}

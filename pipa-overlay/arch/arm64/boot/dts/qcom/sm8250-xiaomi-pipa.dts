@@ -837,11 +837,11 @@
 		compatible = "nuvolta,rx1665";
 		status = "ok";
 		reg = <0x41>;
-		rx_irq_gpio = <&tlmm 113 0x00>;
-		hall,int3 = <&tlmm 136 0x00>;
-		hall,int4 = <&tlmm 138 0x00>;
-		reverse_chg_ovp_gpio = <&tlmm 47 0x00>;
-		reverse_boost_gpio = <&tlmm 22 0x00>;
+		rx-irq-gpios = <&tlmm 113 0x00>;
+		hall,int3-gpios = <&tlmm 136 0x00>;
+		hall,int4-gpios = <&tlmm 138 0x00>;
+		reverse-chg-ovp-gpios = <&tlmm 47 0x00>;
+		reverse-boost-gpios = <&tlmm 22 0x00>;
 		idt,wpc-det = <&tlmm 145 GPIO_ACTIVE_HIGH>;
 		pinctrl-names = "idt_active", "idt_suspend";
 		pinctrl-0 = <&idt_int_active &hall_intr3_active &hall_intr4_active &txon_enable_active &power_good_active &reverse_booset_enable_active>;
