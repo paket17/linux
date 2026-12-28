@@ -1140,6 +1140,22 @@ static int qcom_fg_notifier_call(struct notifier_block *nb,
 	return NOTIFY_OK;
 }
 
+static void qcom_fg_put_batt_info(void *data)
+{
+	struct qcom_fg_chip *chip = data;
+
+	power_supply_put_battery_info(chip->batt_psy, chip->batt_info);
+}
+
+static void qcom_fg_destroy_sram_wq(void *data)
+{
+	struct qcom_fg_chip *chip = data;
+
+	cancel_delayed_work_sync(&chip->sram_release_access_work);
+	destroy_workqueue(chip->sram_wq);
+	chip->sram_wq = NULL;
+}
+
 static int qcom_fg_probe(struct platform_device *pdev)
 {
 	struct power_supply_config supply_config = {};
@@ -1224,6 +1240,9 @@ static int qcom_fg_probe(struct platform_device *pdev)
 		dev_err(&pdev->dev, "Failed to get battery info: %d\n", ret);
 		return ret;
 	}
+	ret = devm_add_action_or_reset(chip->dev, qcom_fg_put_batt_info, chip);
+	if (ret)
+		return ret;
 
 	/* Initialize SRAM */
 	if (of_device_is_compatible(pdev->dev.of_node, "qcom,pmi8994-fg")) {
@@ -1231,27 +1250,28 @@ static int qcom_fg_probe(struct platform_device *pdev)
 		if (irq < 0) {
 			dev_err(&pdev->dev, "Failed to get irq mem-avail byname: %d\n",
 				irq);
-			ret = irq;
-			goto err_put_batt_info;
+			return irq;
 		}
 
 		init_completion(&chip->sram_access_granted);
 		init_completion(&chip->sram_access_revoked);
 
 		chip->sram_wq = create_singlethread_workqueue("qcom_fg");
-		if (!chip->sram_wq) {
-			ret = -ENOMEM;
-			goto err_put_batt_info;
-		}
+		if (!chip->sram_wq)
+			return -ENOMEM;
 		INIT_DELAYED_WORK(&chip->sram_release_access_work,
 			qcom_fg_sram_release_access_worker);
+		ret = devm_add_action_or_reset(chip->dev,
+					       qcom_fg_destroy_sram_wq, chip);
+		if (ret)
+			return ret;
 
 		ret = devm_request_threaded_irq(chip->dev, irq, NULL,
 						qcom_fg_handle_mem_avail,
 						IRQF_ONESHOT, "mem-avail", chip);
 		if (ret < 0) {
 			dev_err(&pdev->dev, "Failed to request mem-avail IRQ: %d\n", ret);
-			goto err_destroy_wq;
+			return ret;
 		}
 
 		spin_lock_init(&chip->sram_request_lock);
@@ -1267,7 +1287,7 @@ static int qcom_fg_probe(struct platform_device *pdev)
 		if (ret) {
 			dev_err(chip->dev,
 				"Failed to set cold threshold: %d\n", ret);
-			goto err_destroy_wq;
+			return ret;
 		}
 
 		ret = chip->ops->set_temp_threshold(chip,
@@ -1276,7 +1296,7 @@ static int qcom_fg_probe(struct platform_device *pdev)
 		if (ret) {
 			dev_err(chip->dev,
 				"Failed to set warm threshold: %d\n", ret);
-			goto err_destroy_wq;
+			return ret;
 		}
 
 		ret = chip->ops->set_temp_threshold(chip,
@@ -1285,7 +1305,7 @@ static int qcom_fg_probe(struct platform_device *pdev)
 		if (ret) {
 			dev_err(chip->dev,
 				"Failed to set cool threshold: %d\n", ret);
-			goto err_destroy_wq;
+			return ret;
 		}
 
 		ret = chip->ops->set_temp_threshold(chip,
@@ -1294,7 +1314,7 @@ static int qcom_fg_probe(struct platform_device *pdev)
 		if (ret) {
 			dev_err(chip->dev,
 				"Failed to set hot threshold: %d\n", ret);
-			goto err_destroy_wq;
+			return ret;
 		}
 	}
 
@@ -1303,8 +1323,7 @@ static int qcom_fg_probe(struct platform_device *pdev)
 	if (irq < 0) {
 		dev_err(&pdev->dev, "Failed to get irq soc-delta byname: %d\n",
 			irq);
-		ret = irq;
-		goto err_destroy_wq;
+		return irq;
 	}
 
 	ret = devm_request_threaded_irq(chip->dev, irq, NULL,
@@ -1312,7 +1331,7 @@ static int qcom_fg_probe(struct platform_device *pdev)
 					IRQF_ONESHOT, "soc-delta", chip);
 	if (ret < 0) {
 		dev_err(&pdev->dev, "Failed to request soc-delta IRQ: %d\n", ret);
-		goto err_destroy_wq;
+		return ret;
 	}
 
 	/* Optional: Get charger power supply for status checking */
@@ -1335,20 +1354,11 @@ static int qcom_fg_probe(struct platform_device *pdev)
 				"Failed to register notifier: %d\n", ret);
 			power_supply_put(chip->chg_psy);
 			chip->chg_psy = NULL;
-			goto err_destroy_wq;
+			return ret;
 		}
 	}
 
 	return 0;
-
-err_destroy_wq:
-	if (chip->sram_wq) {
-		destroy_workqueue(chip->sram_wq);
-		chip->sram_wq = NULL;
-	}
-err_put_batt_info:
-	power_supply_put_battery_info(chip->batt_psy, chip->batt_info);
-	return ret;
 }
 
 static void qcom_fg_remove(struct platform_device *pdev)
@@ -1359,13 +1369,6 @@ static void qcom_fg_remove(struct platform_device *pdev)
 		power_supply_unreg_notifier(&chip->nb);
 		cancel_delayed_work_sync(&chip->status_changed_work);
 		power_supply_put(chip->chg_psy);
-	}
-
-	power_supply_put_battery_info(chip->batt_psy, chip->batt_info);
-
-	if (chip->sram_wq) {
-		cancel_delayed_work_sync(&chip->sram_release_access_work);
-		destroy_workqueue(chip->sram_wq);
 	}
 }
 

@@ -2041,6 +2041,8 @@ err_notifier:
 err_debugfs:
 	debugfs_remove_recursive(bq->debug_root);
 err_1:
+	if (client->irq)
+		devm_free_irq(&client->dev, client->irq, bq);
 	power_supply_unregister(bq->fc2_psy);
 	return ret;
 }

@@ -1103,7 +1103,8 @@ static int nanosic_803_probe(struct i2c_client *client)
 
 	ret = request_threaded_irq(nanosic_dev->irq_number,
 		nanosic_irq_handler, nanosic_interrupt_thread_fn,
-		0x6001, "nanosic_irq", nanosic_dev);
+		IRQF_TRIGGER_RISING | IRQF_ONESHOT | IRQF_NO_SUSPEND,
+		"nanosic_irq", nanosic_dev);
 
 	if (ret) {
 		dev_err(nanosic_dev->dev, "Failed to request IRQ %d: %d\n", nanosic_dev->irq_number, ret);
@@ -1140,6 +1141,11 @@ static void nanosic_803_remove(struct i2c_client *client)
 
 	nanosic_debugfs_remove(nanosic_dev);
 
+	if (nanosic_dev->keyboard_input_dev)
+		input_unregister_device(nanosic_dev->keyboard_input_dev);
+	if (nanosic_dev->touchpad_input_dev)
+		input_unregister_device(nanosic_dev->touchpad_input_dev);
+
 	cancel_work_sync(&nanosic_dev->led_work);
 	destroy_workqueue(nanosic_dev->wq);
 
@@ -1153,11 +1159,6 @@ static void nanosic_803_remove(struct i2c_client *client)
 
 	if (regulator_disable(nanosic_dev->vdd_3v3))
 		dev_err(nanosic_dev->dev, "Failed to disable 3.3V regulator\n");
-
-	if (nanosic_dev->keyboard_input_dev)
-		input_unregister_device(nanosic_dev->keyboard_input_dev);
-	if (nanosic_dev->touchpad_input_dev)
-		input_unregister_device(nanosic_dev->touchpad_input_dev);
 }
 
 static int nanosic_803_suspend(struct device *dev)
