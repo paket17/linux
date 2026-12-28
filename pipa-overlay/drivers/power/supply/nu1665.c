@@ -21,7 +21,45 @@
 #include <linux/slab.h>
 #include <linux/delay.h>
 #include <linux/sched.h>
-#include <linux/of_gpio.h>
+#include <linux/gpio/consumer.h>
+#include <linux/of.h>
+#include <linux/property.h>
+
+#ifndef OF_GPIO_ACTIVE_LOW
+#define OF_GPIO_ACTIVE_LOW 0x1
+#endif
+
+static inline int pipa_of_get_named_gpio(struct device_node *np,
+					 const char *prop, int index,
+					 u32 *flags)
+{
+	struct gpio_desc *desc;
+	int gpio;
+	char con[64];
+	size_t len;
+
+	/* fwnode_gpiod_get_index expects con_id without trailing -gpio/_gpio */
+	strscpy(con, prop, sizeof(con));
+	len = strlen(con);
+	if (len > 5 && (!strcmp(con + len - 5, "-gpio") || !strcmp(con + len - 5, "_gpio")))
+		con[len - 5] = '\0';
+
+	desc = fwnode_gpiod_get_index(of_fwnode_handle(np), con, index,
+				      GPIOD_ASIS, con);
+	if (IS_ERR(desc)) {
+		desc = fwnode_gpiod_get_index(of_fwnode_handle(np), prop, index,
+					      GPIOD_ASIS, prop);
+		if (IS_ERR(desc))
+			return PTR_ERR(desc);
+	}
+	gpio = desc_to_gpio(desc);
+	if (flags)
+		*flags = gpiod_is_active_low(desc) ? OF_GPIO_ACTIVE_LOW : 0;
+	gpiod_put(desc);
+	return gpio;
+}
+#define of_get_named_gpio(np, name, idx) pipa_of_get_named_gpio(np, name, idx, NULL)
+#define of_get_named_gpio_flags(np, name, idx, flags) pipa_of_get_named_gpio(np, name, idx, (u32 *)(flags))
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
 #include <linux/interrupt.h>
