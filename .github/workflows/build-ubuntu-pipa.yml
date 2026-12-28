@@ -1,4 +1,4 @@
-name: Build Ubuntu 24.04 LTS ARM64 (pipa v7.4)
+name: Build Ubuntu 26.04 LTS ARM64 (pipa v7.4)
 
 on:
   push:
@@ -93,11 +93,11 @@ jobs:
           curl -fsSL "https://raw.githubusercontent.com/pipa-mainline/void-pipa/master/packages/pipa-alsa-ucm/files/HiFi.conf" \
             -o "$GITHUB_WORKSPACE/deps/ucm/HiFi.conf"
 
-      - name: Download official Ubuntu 24.04 LTS ARM64 base rootfs
+      - name: Download official Ubuntu 26.04 LTS ARM64 base rootfs
         run: |
           set -euo pipefail
-          BASE_URL="https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release"
-          TARBALL="$(curl -fsSL "$BASE_URL/" | grep -oE 'ubuntu-base-24\.04(\.[0-9]+)?-base-arm64\.tar\.gz' | sort -V | tail -n1)"
+          BASE_URL="https://cdimage.ubuntu.com/ubuntu-base/releases/26.04/release"
+          TARBALL="$(curl -fsSL "$BASE_URL/" | grep -oE 'ubuntu-base-26\.04(\.[0-9]+)?-base-arm64\.tar\.gz' | sort -V | tail -n1)"
           echo "Using Ubuntu base tarball: $TARBALL"
           curl -fsSL "$BASE_URL/$TARBALL" -o "$GITHUB_WORKSPACE/deps/ubuntu-base-arm64.tar.gz"
           ls -lh "$GITHUB_WORKSPACE/deps/ubuntu-base-arm64.tar.gz"
@@ -113,7 +113,7 @@ jobs:
           KREL="$(tr -d '\r\n' < "$GITHUB_WORKSPACE/kernel/kernelrelease.txt")"
           echo "Kernel release: $KREL"
 
-          IMG="$GITHUB_WORKSPACE/ubuntu-24.04-pipa.img"
+          IMG="$GITHUB_WORKSPACE/ubuntu-26.04-pipa.img"
           MNT="$GITHUB_WORKSPACE/mnt"
           OUT="$GITHUB_WORKSPACE/out"
           mkdir -p "$MNT" "$OUT"
@@ -133,7 +133,7 @@ jobs:
           }
           trap cleanup EXIT
 
-          echo "=== Extracting Ubuntu 24.04 ARM64 base ==="
+          echo "=== Extracting Ubuntu 26.04 ARM64 base ==="
           sudo tar -xpf "$GITHUB_WORKSPACE/deps/ubuntu-base-arm64.tar.gz" -C "$MNT"
 
           echo "=== Installing kernel v7.4 modules and DTB ==="
@@ -222,7 +222,7 @@ jobs:
           sudo mount -t proc proc "$MNT/proc"
           sudo mount -t sysfs sysfs "$MNT/sys"
 
-          echo "=== Installing Ubuntu 24.04 packages inside ARM64 chroot ==="
+          echo "=== Installing Ubuntu 26.04 packages inside ARM64 chroot ==="
           sudo chroot "$MNT" /usr/bin/env \
             DEBIAN_FRONTEND=noninteractive \
             LANG=C.UTF-8 \
@@ -322,19 +322,19 @@ jobs:
             -o "$OUT/boot-ubuntu-v7.4.img"
 
           echo "=== Converting rootfs to Android sparse image + gzip ==="
-          img2simg "$IMG" "$OUT/ubuntu-24.04-pipa-root.simg"
+          img2simg "$IMG" "$OUT/ubuntu-26.04-pipa-root.simg"
           rm -f "$IMG"
-          pigz -6 "$OUT/ubuntu-24.04-pipa-root.simg"
+          pigz -6 "$OUT/ubuntu-26.04-pipa-root.simg"
           rm -f "$OUT/initrd.img-${KREL}"
           ls -lh "$OUT/"
 
-      - name: Upload Ubuntu 24.04 pipa images
+      - name: Upload Ubuntu 26.04 pipa images
         uses: actions/upload-artifact@v4
         with:
-          name: ubuntu-24.04-pipa-v7.4
+          name: ubuntu-26.04-pipa-v7.4
           path: |
             out/boot-ubuntu-v7.4.img
-            out/ubuntu-24.04-pipa-root.simg.gz
+            out/ubuntu-26.04-pipa-root.simg.gz
             out/cmdline.txt
             out/rootfs-uuid.txt
           compression-level: 0
