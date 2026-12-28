@@ -1275,8 +1275,9 @@ static int aw88261_i2c_probe(struct i2c_client *i2c)
 	aw88261->reset_gpio =
 		devm_gpiod_get_optional(&i2c->dev, "reset", GPIOD_OUT_LOW);
 	if (IS_ERR(aw88261->reset_gpio))
-		dev_info(&i2c->dev, "reset gpio not defined\n");
-	else
+		return dev_err_probe(&i2c->dev, PTR_ERR(aw88261->reset_gpio),
+				     "failed to get reset gpio\n");
+	if (aw88261->reset_gpio)
 		aw88261_hw_reset(aw88261);
 
 	aw88261->regmap = devm_regmap_init_i2c(i2c, &aw88261_remap_config);

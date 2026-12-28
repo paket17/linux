@@ -2007,7 +2007,7 @@ static int bq2597x_charger_probe(struct i2c_client *client)
 	ret = sysfs_create_group(&bq->dev->kobj, &bq2597x_attr_group);
 	if (ret) {
 		bq_err("failed to register sysfs. err: %d\n", ret);
-		goto err_1;
+		goto err_debugfs;
 	}
 
 	/* determine_initial_status(bq); */
@@ -2029,12 +2029,17 @@ static int bq2597x_charger_probe(struct i2c_client *client)
 		if (ret) {
 			dev_err(bq->dev,
 				"Failed to register notifier: %d\n", ret);
-			return ret;
+			goto err_notifier;
 		}
 	}
 
 	return 0;
 
+err_notifier:
+	power_supply_put(bq->typec_psy);
+	sysfs_remove_group(&bq->dev->kobj, &bq2597x_attr_group);
+err_debugfs:
+	debugfs_remove_recursive(bq->debug_root);
 err_1:
 	power_supply_unregister(bq->fc2_psy);
 	return ret;
@@ -2097,7 +2102,15 @@ static void bq2597x_charger_remove(struct i2c_client *client)
 {
 	struct bq2597x *bq = i2c_get_clientdata(client);
 
+	if (bq->typec_psy) {
+		power_supply_unreg_notifier(&bq->nb);
+		power_supply_put(bq->typec_psy);
+	}
+
 	bq2597x_enable_adc(bq, false);
+
+	sysfs_remove_group(&bq->dev->kobj, &bq2597x_attr_group);
+	debugfs_remove_recursive(bq->debug_root);
 
 	power_supply_unregister(bq->fc2_psy);
 
@@ -2105,10 +2118,6 @@ static void bq2597x_charger_remove(struct i2c_client *client)
 	mutex_destroy(&bq->data_lock);
 	mutex_destroy(&bq->i2c_rw_lock);
 	mutex_destroy(&bq->irq_complete);
-
-	debugfs_remove_recursive(bq->debug_root);
-
-	sysfs_remove_group(&bq->dev->kobj, &bq2597x_attr_group);
 }
 
 

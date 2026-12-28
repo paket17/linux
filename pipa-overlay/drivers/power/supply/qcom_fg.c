@@ -1238,6 +1238,8 @@ static int qcom_fg_probe(struct platform_device *pdev)
 		init_completion(&chip->sram_access_revoked);
 
 		chip->sram_wq = create_singlethread_workqueue("qcom_fg");
+		if (!chip->sram_wq)
+			return -ENOMEM;
 		INIT_DELAYED_WORK(&chip->sram_release_access_work,
 			qcom_fg_sram_release_access_worker);
 
@@ -1338,12 +1340,18 @@ static void qcom_fg_remove(struct platform_device *pdev)
 {
 	struct qcom_fg_chip *chip = platform_get_drvdata(pdev);
 
+	if (chip->chg_psy) {
+		power_supply_unreg_notifier(&chip->nb);
+		cancel_delayed_work_sync(&chip->status_changed_work);
+		power_supply_put(chip->chg_psy);
+	}
+
 	power_supply_put_battery_info(chip->batt_psy, chip->batt_info);
 
-	if(chip->sram_wq)
+	if (chip->sram_wq) {
+		cancel_delayed_work_sync(&chip->sram_release_access_work);
 		destroy_workqueue(chip->sram_wq);
-
-	return;
+	}
 }
 
 static const struct of_device_id fg_match_id_table[] = {

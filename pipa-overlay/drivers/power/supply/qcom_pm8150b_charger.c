@@ -885,6 +885,10 @@ static int smb5_probe(struct platform_device *pdev)
 		return dev_err_probe(chip->dev, rc,
 				     "Failed to init status change work\n");
 
+	if (chip->batt_info->voltage_max_design_uv < 3487500)
+		return dev_err_probe(chip->dev, -EINVAL,
+				     "Invalid voltage_max_design_uv: %d\n",
+				     chip->batt_info->voltage_max_design_uv);
 	rc = (chip->batt_info->voltage_max_design_uv - 3487500) / 7500 + 1;
 	rc = regmap_update_bits(chip->regmap, chip->base + FLOAT_VOLTAGE_CFG,
 				FLOAT_VOLTAGE_SETTING_MASK, rc);

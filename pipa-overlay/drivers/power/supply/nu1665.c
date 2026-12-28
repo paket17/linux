@@ -1701,9 +1701,10 @@ static int nuvolta_rx1665_irq_request(struct nuvolta_1665_chg *chip)
 		goto err_free_irq;
 	}
 
-	ret = devm_request_irq(chip->dev, chip->hall3_irq, nuvolta_1665_hall3_irq_handler,
-			       (IRQF_TRIGGER_FALLING | IRQF_TRIGGER_RISING),
-			       "hall3_irq", chip);
+	ret = devm_request_threaded_irq(chip->dev, chip->hall3_irq, NULL,
+					nuvolta_1665_hall3_irq_handler,
+					IRQF_TRIGGER_FALLING | IRQF_TRIGGER_RISING | IRQF_ONESHOT,
+					"hall3_irq", chip);
 	if (ret) {
 		dev_err(chip->dev, "Failed hall3-irq = %d ret = %d\n", chip->hall3_irq,
 			    ret);
@@ -1723,9 +1724,10 @@ static int nuvolta_rx1665_irq_request(struct nuvolta_1665_chg *chip)
 		goto err_disable_hall3_wake;
 	}
 
-	ret = devm_request_irq(chip->dev, chip->hall4_irq, nuvolta_1665_hall4_irq_handler,
-			       (IRQF_TRIGGER_FALLING | IRQF_TRIGGER_RISING),
-			       "hall4_irq", chip);
+	ret = devm_request_threaded_irq(chip->dev, chip->hall4_irq, NULL,
+					nuvolta_1665_hall4_irq_handler,
+					IRQF_TRIGGER_FALLING | IRQF_TRIGGER_RISING | IRQF_ONESHOT,
+					"hall4_irq", chip);
 	if (ret) {
 		dev_err(chip->dev, "Failed hall4-irq = %d ret = %d\n", chip->hall4_irq,
 			    ret);

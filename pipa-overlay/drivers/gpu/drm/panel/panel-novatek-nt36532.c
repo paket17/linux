@@ -383,9 +383,8 @@ static int nt36532_prepare(struct drm_panel *panel)
 		
 	ret = ctx->desc->init_sequence(ctx);
 	if (ret < 0) {
-		regulator_bulk_disable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
 		dev_err(panel->dev, "failed to initialize panel: %d\n", ret);
-		return ret;
+		goto fail;
 	}
 
 	if (!ctx->display_maker) {
@@ -397,13 +396,13 @@ static int nt36532_prepare(struct drm_panel *panel)
 	ret = mipi_dsi_picture_parameter_set(dsi, &pps);
 	if (ret < 0) {
 		dev_err(panel->dev, "failed to transmit PPS: %d\n", ret);
-		return ret;
+		goto fail;
 	}
 
 	ret = mipi_dsi_compression_mode(dsi, true);
 	if (ret < 0) {
 		dev_err(dev, "failed to enable compression mode: %d\n", ret);
-		return ret;
+		goto fail;
 	}
 
 
@@ -434,9 +433,6 @@ static int nt36532_enable(struct drm_panel *panel)
 	usleep_range(10000, 11000);
 
 	drm_dsc_pps_payload_pack(&pps, &ctx->dsc);
-
-	print_hex_dump(KERN_INFO, "DSC:", DUMP_PREFIX_NONE, 16,
-	       1, (void *)&pps, sizeof(pps), false);
 
 	ret = mipi_dsi_picture_parameter_set(dsi, &pps);
 	if (ret < 0) {

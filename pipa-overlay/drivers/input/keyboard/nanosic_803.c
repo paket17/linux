@@ -1005,58 +1005,65 @@ static int nanosic_803_probe(struct i2c_client *client)
 	dev_set_drvdata(dev, nanosic_dev);
 
 	nanosic_dev->wq = create_singlethread_workqueue("nanosic_wq");
+	if (!nanosic_dev->wq)
+		return -ENOMEM;
 	INIT_WORK(&nanosic_dev->led_work, nanosic_sync_caps_led);
 
 	// Get GPIOs
 	nanosic_dev->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_LOW);
 	if (IS_ERR(nanosic_dev->reset_gpio)) {
 		dev_err(dev, "Failed to get reset GPIO\n");
-		return PTR_ERR(nanosic_dev->reset_gpio);
+		ret = PTR_ERR(nanosic_dev->reset_gpio);
+		goto err_destroy_wq;
 	}
 
 	nanosic_dev->sleep_gpio = devm_gpiod_get(dev, "sleep", GPIOD_OUT_LOW);
 	if (IS_ERR(nanosic_dev->sleep_gpio)) {
 		dev_err(dev, "Failed to get sleep GPIO\n");
-		return PTR_ERR(nanosic_dev->sleep_gpio);
+		ret = PTR_ERR(nanosic_dev->sleep_gpio);
+		goto err_destroy_wq;
 	}
 
 	nanosic_dev->vdd_gpio = devm_gpiod_get(dev, "vdd", GPIOD_OUT_HIGH);
 	if (IS_ERR(nanosic_dev->vdd_gpio)) {
 		dev_err(dev, "Failed to get vdd GPIO\n");
-		return PTR_ERR(nanosic_dev->vdd_gpio);
+		ret = PTR_ERR(nanosic_dev->vdd_gpio);
+		goto err_destroy_wq;
 	}
 
 	nanosic_dev->irq_gpio = devm_gpiod_get(dev, "irq", GPIOD_IN);
 	if (IS_ERR(nanosic_dev->irq_gpio)) {
 		dev_err(dev, "Failed to get irq GPIO\n");
-		return PTR_ERR(nanosic_dev->irq_gpio);
+		ret = PTR_ERR(nanosic_dev->irq_gpio);
+		goto err_destroy_wq;
 	}
 
 	// Get regulators
 	nanosic_dev->vdd_1v8 = devm_regulator_get(dev, "vdd_1v8");
 	if (IS_ERR(nanosic_dev->vdd_1v8)) {
 		dev_err(dev, "Failed to get 1.8V regulator\n");
-		return PTR_ERR(nanosic_dev->vdd_1v8);
+		ret = PTR_ERR(nanosic_dev->vdd_1v8);
+		goto err_destroy_wq;
 	}
 
 	nanosic_dev->vdd_3v3 = devm_regulator_get(dev, "vdd_3v3");
 	if (IS_ERR(nanosic_dev->vdd_3v3)) {
 		dev_err(dev, "Failed to get 3.3V regulator\n");
-		regulator_disable(nanosic_dev->vdd_1v8);
-		return PTR_ERR(nanosic_dev->vdd_3v3);
+		ret = PTR_ERR(nanosic_dev->vdd_3v3);
+		goto err_destroy_wq;
 	}
 
 	// Enable regulators
 	ret = regulator_enable(nanosic_dev->vdd_1v8);
 	if (ret) {
 		dev_err(dev, "Failed to enable 1.8V regulator\n");
-		return ret;
+		goto err_destroy_wq;
 	}
 
 	ret = regulator_enable(nanosic_dev->vdd_3v3);
 	if (ret) {
 		dev_err(dev, "Failed to enable 3.3V regulator\n");
-		return ret;
+		goto err_disable_1v8;
 	}
 
 	// Reset the chip
@@ -1117,7 +1124,10 @@ static int nanosic_803_probe(struct i2c_client *client)
 
 err_regulator_disable:
 	regulator_disable(nanosic_dev->vdd_3v3);
+err_disable_1v8:
 	regulator_disable(nanosic_dev->vdd_1v8);
+err_destroy_wq:
+	destroy_workqueue(nanosic_dev->wq);
 	return ret;
 }
 
@@ -1126,6 +1136,7 @@ static void nanosic_803_remove(struct i2c_client *client)
 	struct nanosic_803_priv *nanosic_dev = i2c_get_clientdata(client);
 
 	free_irq(nanosic_dev->irq_number, nanosic_dev);
+	timer_delete_sync(&nanosic_dev->finger_timer);
 
 	nanosic_debugfs_remove(nanosic_dev);
 
@@ -1170,6 +1181,7 @@ static int nanosic_803_suspend(struct device *dev)
 	ret = regulator_disable(nanosic_dev->vdd_3v3);
 	if (ret) {
 		dev_err(dev, "Failed to disable 3.3V regulator\n");
+		regulator_enable(nanosic_dev->vdd_1v8);
 		return ret;
 	}
 	return 0;
