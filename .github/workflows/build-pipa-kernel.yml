@@ -1,0 +1,67 @@
+name: Build Xiaomi Pad 6 (pipa) Kernel
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - "pipa/**"
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            bc bison build-essential flex libssl-dev libelf-dev \
+            gcc-aarch64-linux-gnu cpio zstd kmod rsync \
+            debhelper dpkg-dev
+
+      - name: Configure kernel (defconfig + sm8250.config)
+        run: |
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
+          scripts/kconfig/merge_config.sh -m .config arch/arm64/configs/sm8250.config
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+
+      - name: Build Image.gz, modules, and pipa DTB
+        run: |
+          make -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+            Image.gz modules qcom/sm8250-xiaomi-pipa.dtb
+
+      - name: Package artifacts (Image.gz-dtb, modules, DTB, deb)
+        run: |
+          mkdir -p out/modules
+          KREL="$(make -s ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- kernelrelease)"
+          echo "Kernel release: $KREL"
+          echo "$KREL" > out/kernelrelease.txt
+
+          cp arch/arm64/boot/Image.gz out/Image.gz
+          cp arch/arm64/boot/dts/qcom/sm8250-xiaomi-pipa.dtb out/sm8250-xiaomi-pipa.dtb
+          cat out/Image.gz out/sm8250-xiaomi-pipa.dtb > out/Image.gz-dtb
+
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+            INSTALL_MOD_PATH="$(pwd)/out/modules" \
+            INSTALL_MOD_STRIP=1 \
+            modules_install
+
+          tar -C out/modules -czf out/modules-"$KREL".tar.gz lib
+
+      - name: Upload kernel artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: pipa-kernel-${{ github.sha }}
+          path: |
+            out/Image.gz
+            out/sm8250-xiaomi-pipa.dtb
+            out/Image.gz-dtb
+            out/modules-*.tar.gz
+            out/kernelrelease.txt
+          retention-days: 14
