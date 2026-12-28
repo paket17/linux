@@ -1,0 +1,332 @@
+name: Build Ubuntu 24.04 LTS ARM64 (pipa v7.4)
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_run_id:
+        description: "GitHub Actions run ID with pipa kernel v7.4 artifacts"
+        required: true
+        default: "52370152324"
+        type: string
+      username:
+        description: "Default Linux username"
+        required: true
+        default: "user"
+        type: string
+      password:
+        description: "Default Linux password"
+        required: true
+        default: "ubuntu"
+        type: string
+      hostname:
+        description: "Hostname"
+        required: true
+        default: "xiaomi-pipa"
+        type: string
+      image_size_gb:
+        description: "ext4 rootfs image size in GB (auto-expanded on first boot)"
+        required: true
+        default: "10"
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  build-ubuntu-pipa:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+
+    steps:
+      - name: Free disk space on runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h
+
+      - name: Install host tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            qemu-user-static binfmt-support e2fsprogs dosfstools \
+            android-sdk-libsparse-utils mkbootimg pigz \
+            curl wget unzip git rsync kmod
+          sudo update-binfmts --enable qemu-aarch64
+
+      - name: Download kernel v7.4 artifact from run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.kernel_run_id }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/kernel"
+          gh run download "$RUN_ID" \
+            --repo "${{ github.repository }}" \
+            --pattern "pipa-kernel-v7.4-*" \
+            --dir "$GITHUB_WORKSPACE/kernel-raw"
+          find "$GITHUB_WORKSPACE/kernel-raw" -type f -exec cp {} "$GITHUB_WORKSPACE/kernel/" \;
+          rm -rf "$GITHUB_WORKSPACE/kernel-raw"
+          ls -lh "$GITHUB_WORKSPACE/kernel/"
+          test -f "$GITHUB_WORKSPACE/kernel/Image.gz-dtb"
+          test -f "$GITHUB_WORKSPACE/kernel/sm8250-xiaomi-pipa.dtb"
+          test -f "$GITHUB_WORKSPACE/kernel/kernelrelease.txt"
+          ls "$GITHUB_WORKSPACE/kernel/"modules-*.tar.gz
+
+      - name: Fetch pipa firmware and ALSA UCM configs
+        run: |
+          set -euo pipefail
+          FW_COMMIT="842d35beffeda8c6d1b0e611b335543bf0e6b41e"
+          mkdir -p "$GITHUB_WORKSPACE/deps"
+          curl -fsSL "https://github.com/pipa-mainline/xiaomi-pipa-firmware/archive/${FW_COMMIT}.tar.gz" \
+            -o "$GITHUB_WORKSPACE/deps/xiaomi-pipa-firmware.tar.gz"
+          tar -xzf "$GITHUB_WORKSPACE/deps/xiaomi-pipa-firmware.tar.gz" -C "$GITHUB_WORKSPACE/deps"
+          mv "$GITHUB_WORKSPACE/deps/xiaomi-pipa-firmware-${FW_COMMIT}" "$GITHUB_WORKSPACE/deps/fw"
+
+          mkdir -p "$GITHUB_WORKSPACE/deps/ucm"
+          curl -fsSL "https://raw.githubusercontent.com/pipa-mainline/void-pipa/master/packages/pipa-alsa-ucm/files/Xiaomi%20Pad%206.conf" \
+            -o "$GITHUB_WORKSPACE/deps/ucm/Xiaomi Pad 6.conf"
+          curl -fsSL "https://raw.githubusercontent.com/pipa-mainline/void-pipa/master/packages/pipa-alsa-ucm/files/HiFi.conf" \
+            -o "$GITHUB_WORKSPACE/deps/ucm/HiFi.conf"
+
+      - name: Download official Ubuntu 24.04 LTS ARM64 base rootfs
+        run: |
+          set -euo pipefail
+          BASE_URL="https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release"
+          TARBALL="$(curl -fsSL "$BASE_URL/" | grep -oE 'ubuntu-base-24\.04(\.[0-9]+)?-base-arm64\.tar\.gz' | sort -V | tail -n1)"
+          echo "Using Ubuntu base tarball: $TARBALL"
+          curl -fsSL "$BASE_URL/$TARBALL" -o "$GITHUB_WORKSPACE/deps/ubuntu-base-arm64.tar.gz"
+          ls -lh "$GITHUB_WORKSPACE/deps/ubuntu-base-arm64.tar.gz"
+
+      - name: Build rootfs and Android boot image
+        env:
+          USERNAME: ${{ inputs.username }}
+          PASSWORD: ${{ inputs.password }}
+          HOSTNAME: ${{ inputs.hostname }}
+          IMAGE_SIZE_GB: ${{ inputs.image_size_gb }}
+        run: |
+          set -euo pipefail
+          KREL="$(tr -d '\r\n' < "$GITHUB_WORKSPACE/kernel/kernelrelease.txt")"
+          echo "Kernel release: $KREL"
+
+          IMG="$GITHUB_WORKSPACE/ubuntu-24.04-pipa.img"
+          MNT="$GITHUB_WORKSPACE/mnt"
+          OUT="$GITHUB_WORKSPACE/out"
+          mkdir -p "$MNT" "$OUT"
+
+          truncate -s "${IMAGE_SIZE_GB}G" "$IMG"
+          sudo mkfs.ext4 -F -L ubuntu-pipa "$IMG"
+          UUID="$(sudo blkid -s UUID -o value "$IMG")"
+          echo "Rootfs UUID: $UUID"
+
+          sudo mount -o loop "$IMG" "$MNT"
+          cleanup() {
+            sudo umount -lf "$MNT/dev/pts" 2>/dev/null || true
+            sudo umount -lf "$MNT/dev" 2>/dev/null || true
+            sudo umount -lf "$MNT/proc" 2>/dev/null || true
+            sudo umount -lf "$MNT/sys" 2>/dev/null || true
+            sudo umount -lf "$MNT" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+
+          echo "=== Extracting Ubuntu 24.04 ARM64 base ==="
+          sudo tar -xpf "$GITHUB_WORKSPACE/deps/ubuntu-base-arm64.tar.gz" -C "$MNT"
+
+          echo "=== Installing kernel v7.4 modules and DTB ==="
+          sudo tar -xzf "$GITHUB_WORKSPACE/kernel/modules-${KREL}.tar.gz" -C "$MNT"
+          sudo install -Dm644 "$GITHUB_WORKSPACE/kernel/Image.gz-dtb" "$MNT/boot/Image.gz-dtb-${KREL}"
+          sudo install -Dm644 "$GITHUB_WORKSPACE/kernel/sm8250-xiaomi-pipa.dtb" "$MNT/boot/sm8250-xiaomi-pipa.dtb"
+
+          echo "=== Installing Xiaomi Pad 6 firmware ==="
+          FW="$GITHUB_WORKSPACE/deps/fw"
+          sudo mkdir -p \
+            "$MNT/usr/lib/firmware/awinic" \
+            "$MNT/usr/lib/firmware/novatek" \
+            "$MNT/usr/lib/firmware/qcom/sm8250/xiaomi/pipa" \
+            "$MNT/usr/share/qcom/sm8250/Xiaomi/pipa"
+          sudo cp -a "$FW/lib/firmware/awinic/." "$MNT/usr/lib/firmware/awinic/"
+          sudo cp -a "$FW/lib/firmware/novatek/." "$MNT/usr/lib/firmware/novatek/"
+          sudo cp -a "$FW/lib/firmware/sm8250/xiaomi/pipa/." "$MNT/usr/lib/firmware/qcom/sm8250/xiaomi/pipa/"
+          sudo cp -a "$FW/usr/share/qcom/sm8250/Xiaomi/pipa/." "$MNT/usr/share/qcom/sm8250/Xiaomi/pipa/"
+
+          echo "=== Installing ALSA UCM configs ==="
+          sudo install -Dm644 "$GITHUB_WORKSPACE/deps/ucm/Xiaomi Pad 6.conf" \
+            "$MNT/usr/share/alsa/ucm2/conf.d/sm8250/Xiaomi Pad 6.conf"
+          sudo install -Dm644 "$GITHUB_WORKSPACE/deps/ucm/HiFi.conf" \
+            "$MNT/usr/share/alsa/ucm2/Xiaomi/pipa/HiFi.conf"
+
+          echo "=== Configuring base system ==="
+          echo "$HOSTNAME" | sudo tee "$MNT/etc/hostname" >/dev/null
+          sudo tee "$MNT/etc/hosts" >/dev/null <<EOF
+          127.0.0.1 localhost
+          127.0.1.1 $HOSTNAME
+          ::1 localhost ip6-localhost ip6-loopback
+          EOF
+
+          sudo tee "$MNT/etc/fstab" >/dev/null <<EOF
+          UUID=$UUID / ext4 defaults,noatime 0 1
+          EOF
+
+          sudo rm -f "$MNT/etc/resolv.conf"
+          sudo tee "$MNT/etc/resolv.conf" >/dev/null <<EOF
+          nameserver 1.1.1.1
+          nameserver 8.8.8.8
+          EOF
+
+          sudo install -Dm644 /dev/stdin "$MNT/etc/initramfs-tools/hooks/pipa-nvtfw" <<'EOF'
+          #!/bin/sh
+          PREREQ=""
+          prereqs() { echo "$PREREQ"; }
+          case "$1" in
+            prereqs) prereqs; exit 0 ;;
+          esac
+          . /usr/share/initramfs-tools/hook-functions
+          for f in /lib/firmware/novatek/nt36532_csot.bin /lib/firmware/novatek/nt36532_tianma.bin; do
+            if [ -f "$f" ]; then
+              copy_file firmware "$f"
+            fi
+          done
+          EOF
+          sudo chmod +x "$MNT/etc/initramfs-tools/hooks/pipa-nvtfw"
+
+          # Ensure rootfs auto-expands to fill the full ~100GB linux partition on first boot
+          sudo tee "$MNT/etc/systemd/system/pipa-resize-root.service" >/dev/null <<'EOF'
+          [Unit]
+          Description=Expand root filesystem to fill partition on first boot
+          DefaultDependencies=no
+          After=local-fs.target
+          Before=sysinit.target
+          ConditionPathExists=!/etc/pipa-root-resized
+
+          [Service]
+          Type=oneshot
+          ExecStart=/bin/sh -c 'ROOTDEV=$(findmnt -n -o SOURCE /); [ -b "$ROOTDEV" ] && /sbin/resize2fs "$ROOTDEV" && touch /etc/pipa-root-resized'
+          RemainAfterExit=yes
+
+          [Install]
+          WantedBy=sysinit.target
+          EOF
+
+          # Prepare chroot mounts
+          sudo cp /usr/bin/qemu-aarch64-static "$MNT/usr/bin/"
+          sudo mount --bind /dev "$MNT/dev"
+          sudo mount --bind /dev/pts "$MNT/dev/pts"
+          sudo mount -t proc proc "$MNT/proc"
+          sudo mount -t sysfs sysfs "$MNT/sys"
+
+          echo "=== Installing Ubuntu 24.04 packages inside ARM64 chroot ==="
+          sudo chroot "$MNT" /usr/bin/env \
+            DEBIAN_FRONTEND=noninteractive \
+            LANG=C.UTF-8 \
+            KREL="$KREL" \
+            USERNAME="$USERNAME" \
+            PASSWORD="$PASSWORD" \
+            bash -euxo pipefail -c '
+              apt-get update
+              apt-get dist-upgrade -y
+
+              # Core system, GNOME minimal desktop, networking, audio, bluetooth, initramfs
+              apt-get install -y --no-install-recommends \
+                systemd systemd-sysv dbus udev kmod sudo \
+                locales tzdata iproute2 iputils-ping \
+                network-manager wpasupplicant \
+                openssh-server curl wget nano less htop \
+                initramfs-tools e2fsprogs dosfstools \
+                linux-firmware \
+                pipewire pipewire-pulse pipewire-alsa wireplumber \
+                bluez libspa-0.2-bluetooth \
+                gdm3 gnome-shell gnome-session gnome-terminal nautilus \
+                gnome-control-center gnome-settings-daemon \
+                gnome-software gnome-text-editor \
+                xdg-desktop-portal xdg-desktop-portal-gnome \
+                fonts-dejavu fonts-noto-core fonts-liberation \
+                mesa-vulkan-drivers libgl1-mesa-dri \
+                alsa-ucm-conf alsa-utils \
+                network-manager-gnome
+
+              locale-gen en_US.UTF-8 ru_RU.UTF-8
+              update-locale LANG=en_US.UTF-8
+
+              # Default user
+              if ! id -u "$USERNAME" >/dev/null 2>&1; then
+                useradd -m -s /bin/bash -G sudo,audio,video,netdev,bluetooth,plugdev "$USERNAME"
+              fi
+              echo "$USERNAME:$PASSWORD" | chpasswd
+              echo "root:$PASSWORD" | chpasswd
+
+              # Ensure NetworkManager manages Wi-Fi
+              mkdir -p /etc/NetworkManager/conf.d
+              cat > /etc/NetworkManager/conf.d/10-globally-managed-devices.conf <<NM
+          [keyfile]
+          unmanaged-devices=none
+          NM
+
+              # Enable core services
+              systemctl enable NetworkManager gdm3 bluetooth ssh pipa-resize-root.service || true
+              systemctl set-default graphical.target || true
+
+              # Rebuild module deps & generate initramfs for our v7.4 kernel
+              depmod -a "$KREL"
+              sed -i "s/^MODULES=.*/MODULES=most/" /etc/initramfs-tools/initramfs.conf
+              update-initramfs -c -k "$KREL"
+
+              apt-get clean
+              rm -rf /var/lib/apt/lists/*
+            '
+
+          # Copy initrd out before unmounting
+          sudo cp "$MNT/boot/initrd.img-${KREL}" "$OUT/initrd.img-${KREL}"
+
+          # Restore systemd-resolved symlink and cleanup qemu binary
+          sudo rm -f "$MNT/etc/resolv.conf"
+          sudo ln -sf /run/systemd/resolve/stub-resolv.conf "$MNT/etc/resolv.conf"
+          sudo rm -f "$MNT/usr/bin/qemu-aarch64-static"
+
+          # Unmount cleanly
+          sync
+          sudo umount "$MNT/dev/pts"
+          sudo umount "$MNT/dev"
+          sudo umount "$MNT/proc"
+          sudo umount "$MNT/sys"
+          sudo umount "$MNT"
+          trap - EXIT
+
+          echo "=== Checking filesystem ==="
+          sudo e2fsck -fy "$IMG" || true
+
+          echo "=== Building boot-ubuntu-v7.4.img ==="
+          CMDLINE="root=UUID=$UUID rw rootwait console=tty0"
+          echo "CMDLINE: $CMDLINE"
+          echo "$CMDLINE" > "$OUT/cmdline.txt"
+          echo "$UUID" > "$OUT/rootfs-uuid.txt"
+
+          mkbootimg \
+            --header_version 0 \
+            --kernel_offset 0x00008000 \
+            --base 0x00000000 \
+            --ramdisk_offset 0x01000000 \
+            --second_offset 0x00f00000 \
+            --tags_offset 0x00000100 \
+            --pagesize 4096 \
+            --kernel "$GITHUB_WORKSPACE/kernel/Image.gz-dtb" \
+            --ramdisk "$OUT/initrd.img-${KREL}" \
+            --cmdline "$CMDLINE" \
+            -o "$OUT/boot-ubuntu-v7.4.img"
+
+          echo "=== Converting rootfs to Android sparse image + gzip ==="
+          img2simg "$IMG" "$OUT/ubuntu-24.04-pipa-root.simg"
+          rm -f "$IMG"
+          pigz -6 "$OUT/ubuntu-24.04-pipa-root.simg"
+          rm -f "$OUT/initrd.img-${KREL}"
+          ls -lh "$OUT/"
+
+      - name: Upload Ubuntu 24.04 pipa images
+        uses: actions/upload-artifact@v4
+        with:
+          name: ubuntu-24.04-pipa-v7.4
+          path: |
+            out/boot-ubuntu-v7.4.img
+            out/ubuntu-24.04-pipa-root.simg.gz
+            out/cmdline.txt
+            out/rootfs-uuid.txt
+          compression-level: 0
+          retention-days: 14
