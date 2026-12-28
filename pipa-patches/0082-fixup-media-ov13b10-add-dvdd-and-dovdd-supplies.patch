@@ -1,0 +1,42 @@
+From 35d12cd8ada11b8a6028fceadef699dfafe5bc2b Mon Sep 17 00:00:00 2001
+From: vipoll <vipoll@mainlining.org>
+Date: Wed, 24 Dec 2025 21:23:06 +0400
+Subject: [PATCH 82/86] fixup! media: ov13b10: add dvdd and dovdd supplies
+
+---
+ drivers/media/i2c/ov13b10.c | 8 ++++----
+ 1 file changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/media/i2c/ov13b10.c b/drivers/media/i2c/ov13b10.c
+index 6430272b9..ddabd8277 100644
+--- a/drivers/media/i2c/ov13b10.c
++++ b/drivers/media/i2c/ov13b10.c
+@@ -1524,21 +1524,21 @@ static int ov13b10_get_pm_resources(struct ov13b10 *ov13b)
+ 					     "failed to get avdd regulator\n");
+ 	}
+ 
+-	ov13b->dvdd = devm_regulator_get_optional(dev, "dvdd");
++	ov13b->dvdd = devm_regulator_get_optional(ov13b->dev, "dvdd");
+ 	if (IS_ERR(ov13b->dvdd)) {
+ 		ret = PTR_ERR(ov13b->dvdd);
+ 		ov13b->dvdd = NULL;
+ 		if (ret != -ENODEV)
+-			return dev_err_probe(dev, ret,
++			return dev_err_probe(ov13b->dev, ret,
+ 					     "failed to get dvdd regulator\n");
+ 	}
+ 
+-	ov13b->dovdd = devm_regulator_get_optional(dev, "dovdd");
++	ov13b->dovdd = devm_regulator_get_optional(ov13b->dev, "dovdd");
+ 	if (IS_ERR(ov13b->dovdd)) {
+ 		ret = PTR_ERR(ov13b->dovdd);
+ 		ov13b->dovdd = NULL;
+ 		if (ret != -ENODEV)
+-			return dev_err_probe(dev, ret,
++			return dev_err_probe(ov13b->dev, ret,
+ 					     "failed to get dovdd regulator\n");
+ 	}
+ 
+-- 
+2.49.0
+

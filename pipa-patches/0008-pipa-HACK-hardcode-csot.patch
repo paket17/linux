@@ -1,0 +1,25 @@
+From e25556e6ceef4eb18ad7cec1f1c2174ed906e068 Mon Sep 17 00:00:00 2001
+From: Luka Panio <lukapanio@gmail.com>
+Date: Sun, 15 Dec 2024 11:30:38 +0100
+Subject: [PATCH 08/86] pipa: HACK: hardcode csot
+
+---
+ arch/arm64/boot/dts/qcom/sm8250-xiaomi-pipa.dts | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/arch/arm64/boot/dts/qcom/sm8250-xiaomi-pipa.dts b/arch/arm64/boot/dts/qcom/sm8250-xiaomi-pipa.dts
+index 3c0560004..fee34476d 100644
+--- a/arch/arm64/boot/dts/qcom/sm8250-xiaomi-pipa.dts
++++ b/arch/arm64/boot/dts/qcom/sm8250-xiaomi-pipa.dts
+@@ -464,7 +464,7 @@ &mdss_dsi0 {
+ 	status = "okay";
+ 
+ 	panel: panel@0 {
+-		compatible = "xiaomi,pipa-tianma-nt36532", "novatek,nt36532";
++		compatible = "xiaomi,pipa-csot-nt36532", "novatek,nt36532";
+ 		reg = <0>;
+ 
+ 		vddio-supply = <&vreg_l14a_1p88>;
+-- 
+2.49.0
+

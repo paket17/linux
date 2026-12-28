@@ -1,0 +1,28 @@
+From 89c257566d785aa196986174d634f3e1215f7e09 Mon Sep 17 00:00:00 2001
+From: Luka Panio <lukapanio@gmail.com>
+Date: Sun, 15 Dec 2024 12:24:03 +0100
+Subject: [PATCH 33/86] pipa: Use pm8150b fg
+
+---
+ arch/arm64/boot/dts/qcom/sm8250-xiaomi-pipa.dts | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/sm8250-xiaomi-pipa.dts b/arch/arm64/boot/dts/qcom/sm8250-xiaomi-pipa.dts
+index 65afdbf18..64ee03159 100644
+--- a/arch/arm64/boot/dts/qcom/sm8250-xiaomi-pipa.dts
++++ b/arch/arm64/boot/dts/qcom/sm8250-xiaomi-pipa.dts
+@@ -789,6 +789,11 @@ &pon {
+ 	mode-recovery = <0x1>;
+ };
+ 
++&pm8150b_fg {
++	status = "okay";
++	monitored-battery = <&battery>;
++};
++
+ &pon_pwrkey {
+ 	status = "okay";
+ };
+-- 
+2.49.0
+

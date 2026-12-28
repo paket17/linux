@@ -1,0 +1,35 @@
+From a4f6e053817fa2deab92bf6b5e80b60914e131fe Mon Sep 17 00:00:00 2001
+From: vipoll <vipollmail@gmail.com>
+Date: Sun, 5 Oct 2025 21:43:18 +0400
+Subject: [PATCH 66/86] nanosic_803: handle_modifiers ->
+ nanosic_handle_modifiers (rename)
+
+---
+ drivers/input/keyboard/nanosic_803.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/input/keyboard/nanosic_803.c b/drivers/input/keyboard/nanosic_803.c
+index 22d8c5425..348b3fb34 100644
+--- a/drivers/input/keyboard/nanosic_803.c
++++ b/drivers/input/keyboard/nanosic_803.c
+@@ -431,7 +431,7 @@ static void nanosic_handle_hall(struct nanosic_803_priv *nanosic_dev, char *buf)
+ 	}
+ }
+ 
+-static void handle_modifiers(struct nanosic_803_priv *nanosic_dev, char modifiers)
++static void nanosic_handle_modifiers(struct nanosic_803_priv *nanosic_dev, char modifiers)
+ {
+ 	char last_modifiers = nanosic_dev->last_modifier_state;
+ 
+@@ -458,7 +458,7 @@ static void nanosic_handle_keyboard(struct nanosic_803_priv *nanosic_dev, char *
+ 	int i, j;
+ 	int found;
+ 
+-	handle_modifiers(nanosic_dev, buf[4]);
++	nanosic_handle_modifiers(nanosic_dev, buf[4]);
+ 
+ 	for (i = 0; i < 5 && buf[6+i] != 0x00; ++i) {
+ 		found = 0;
+-- 
+2.49.0
+

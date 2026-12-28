@@ -1,0 +1,115 @@
+name: Build Xiaomi Pad 6 (pipa) Kernel v7.4
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - "pipa/7.4"
+
+jobs:
+  build-v74:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout pipa patches repository
+        uses: actions/checkout@v4
+        with:
+          path: pipa-repo
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            bc bison build-essential flex libssl-dev libelf-dev \
+            gcc-aarch64-linux-gnu cpio zstd kmod rsync git
+
+      - name: Fetch upstream Linux v7.4 (shallow)
+        run: |
+          git clone --depth=1 --branch v7.4 https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git linux-7.4
+
+      - name: Apply 86 pipa patches on top of v7.4
+        run: |
+          cd linux-7.4
+          git config user.name "pipa-ci"
+          git config user.email "pipa-ci@users.noreply.github.com"
+
+          FAILED=0
+          APPLIED=0
+          SKIPPED=0
+          REPORT="$GITHUB_WORKSPACE/patch-report.txt"
+          : > "$REPORT"
+
+          for p in "$GITHUB_WORKSPACE/pipa-repo/pipa-patches/"*.patch; do
+            NAME="$(basename "$p")"
+            if git am --3way "$p" > /tmp/am.log 2>&1; then
+              echo "OK: $NAME" | tee -a "$REPORT"
+              APPLIED=$((APPLIED + 1))
+            else
+              echo "CONFLICT: $NAME" | tee -a "$REPORT"
+              cat /tmp/am.log >> "$REPORT"
+              echo "---" >> "$REPORT"
+              git am --abort || true
+              FAILED=$((FAILED + 1))
+            fi
+          done
+
+          echo "=== SUMMARY: applied=$APPLIED, conflicts=$FAILED ===" | tee -a "$REPORT"
+          cat "$REPORT"
+          if [ "$FAILED" -gt 0 ]; then
+            echo "::warning::$FAILED patch(es) had conflicts on v7.4 — see patch-report artifact."
+          fi
+
+      - name: Upload patch report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pipa-v7.4-patch-report
+          path: patch-report.txt
+          retention-days: 14
+
+      - name: Configure kernel (defconfig + sm8250.config)
+        run: |
+          cd linux-7.4
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
+          if [ -f arch/arm64/configs/sm8250.config ]; then
+            scripts/kconfig/merge_config.sh -m .config arch/arm64/configs/sm8250.config
+            make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+          fi
+
+      - name: Build Image.gz, modules, and pipa DTB
+        run: |
+          cd linux-7.4
+          make -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+            Image.gz modules qcom/sm8250-xiaomi-pipa.dtb
+
+      - name: Package artifacts
+        run: |
+          cd linux-7.4
+          mkdir -p "$GITHUB_WORKSPACE/out/modules"
+          KREL="$(make -s ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- kernelrelease)"
+          echo "Kernel release: $KREL"
+          echo "$KREL" > "$GITHUB_WORKSPACE/out/kernelrelease.txt"
+
+          cp arch/arm64/boot/Image.gz "$GITHUB_WORKSPACE/out/Image.gz"
+          cp arch/arm64/boot/dts/qcom/sm8250-xiaomi-pipa.dtb "$GITHUB_WORKSPACE/out/sm8250-xiaomi-pipa.dtb"
+          cat "$GITHUB_WORKSPACE/out/Image.gz" "$GITHUB_WORKSPACE/out/sm8250-xiaomi-pipa.dtb" > "$GITHUB_WORKSPACE/out/Image.gz-dtb"
+
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+            INSTALL_MOD_PATH="$GITHUB_WORKSPACE/out/modules" \
+            INSTALL_MOD_STRIP=1 \
+            modules_install
+
+          tar -C "$GITHUB_WORKSPACE/out/modules" -czf "$GITHUB_WORKSPACE/out/modules-$KREL.tar.gz" lib
+
+      - name: Upload kernel artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: pipa-kernel-v7.4-${{ github.sha }}
+          path: |
+            out/Image.gz
+            out/sm8250-xiaomi-pipa.dtb
+            out/Image.gz-dtb
+            out/modules-*.tar.gz
+            out/kernelrelease.txt
+          retention-days: 14
