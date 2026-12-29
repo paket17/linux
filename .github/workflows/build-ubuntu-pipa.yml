@@ -296,7 +296,7 @@ jobs:
           # Virtual SW_TABLET_MODE=1 switch so Mutter enables auto-rotation both with & without keyboard cover
           sudo tee "$MNT/usr/local/bin/pipa-tablet-mode" >/dev/null <<'PY'
           #!/usr/bin/env python3
-          import fcntl, os, signal, struct, time
+          import fcntl, os, signal, struct, threading, time
 
           UI_SET_EVBIT   = 0x40045564
           UI_SET_SWBIT   = 0x4004556d
@@ -310,10 +310,9 @@ jobs:
           SW_TABLET_MODE = 0x01
           BUS_VIRTUAL = 0x06
 
-          running = True
+          stop_event = threading.Event()
           def stop(_sig, _frame):
-              global running
-              running = False
+              stop_event.set()
 
           signal.signal(signal.SIGTERM, stop)
           signal.signal(signal.SIGINT, stop)
@@ -330,8 +329,7 @@ jobs:
               ev = struct.pack('<qqHHi', 0, 0, EV_SW, SW_TABLET_MODE, 1)
               syn = struct.pack('<qqHHi', 0, 0, EV_SYN, SYN_REPORT, 0)
               os.write(fd, ev + syn)
-              while running:
-                  time.sleep(3600)
+              stop_event.wait()
           finally:
               try:
                   fcntl.ioctl(fd, UI_DEV_DESTROY)

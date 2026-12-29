@@ -1,20 +1,111 @@
-# Xiaomi Pad 6 (`pipa`) — Linux v7.4 Kernel Bundle
+# Xiaomi Pad 6 (`pipa`) — Linux `v7.4` & Ubuntu 26.04
 
-Clean, reproducible overlay and zero-fuzz patchset targeting **upstream mainline Linux `v7.4`** for the Xiaomi Pad 6 (`sm8250-xiaomi-pipa`).
+**English** | [Русский](README.ru.md)
 
-## Layout
+A ready-to-use **Linux `v7.4` kernel** and an automated **Ubuntu 26.04 LTS (ARM64, minimal GNOME)** image build pipeline for the **Xiaomi Pad 6 (`pipa`)**.
 
-- `pipa-overlay/` — New device-specific files copied on top of upstream Linux `v7.4` (DTS, `sm8250.config`, Novatek NT36532 panel, NT36523 touchscreen, Nanosic 803 keyboard, AW88261 amp, BQ25970 / NU1665 / PM8150B / QCOM FG power drivers).
-- `pipa-diffs/` — Minimal, strict unified diffs applied cleanly with `git apply` (zero fuzz) against upstream Linux `v7.4`.
-- `.github/workflows/build-pipa-v7.4.yml` — GitHub Actions workflow that fetches upstream `v7.4`, applies the overlay + diffs strictly, runs a fast driver/DTB pre-check, builds `Image.gz`, `modules`, and `sm8250-xiaomi-pipa.dtb`, and uploads artifacts.
+The goal is simple: flash once and get a working Linux tablet right out of the box, without spending hours fixing drivers by hand.
 
-## What Was Dropped in Favor of Upstream `v7.4`
+## What Works Out of the Box
+- Screen (`2880×1800 @ 120Hz`, landscape by default)
+- Touchscreen & stylus
+- Keyboard cover & touchpad
+- Speakers (4 speakers, sound works immediately)
+- Wi-Fi & DNS (with password prompt)
+- Bluetooth
+- Fast charging (27W PD)
+- Auto-rotation & ambient light sensor (works **both with and without** the keyboard cover)
+- Firefox (installed as a normal `.deb`, no Snap)
 
-- `include/drm/drm_mipi_dsi.h` & `drivers/gpu/drm/msm/dsi/dsi_host.c` — upstream `v7.4` natively supports `MIPI_DSI_MODE_DSC_ALL_SLICES_IN_PKT`, used directly by `panel-novatek-nt36532.c`.
-- `drivers/media/i2c/ov13b10.c` regulator patches — upstream `v7.4` natively manages `dovdd`, `avdd`, and `dvdd` via `devm_regulator_bulk_get()`; only `of_match_table` remains in `pipa-diffs/`.
-- `drivers/pinctrl/qcom/pinctrl-lpass-lpi.c` clock retry patch — upstream `v7.4` migrated clocks to `pm_clk` / runtime PM.
-- Full `sound/soc/qcom/sm8250.c` overlay — replaced with a minimal diff preserving upstream `v7.4` improvements (`qcom_snd_sdw_shutdown`, RX volume limiting, `devm_kzalloc_obj`).
+## How to Build
+### Option 1: GitHub Actions (easiest)
+1. Fork this repository.
+2. Go to the **Actions** tab.
+3. Run **Build Xiaomi Pad 6 (pipa) Kernel v7.4**.
+4. Run **Build Ubuntu 26.04 LTS ARM64 (pipa v7.4)** and pass the kernel run ID.
+5. Download the finished files:
+   - `boot-ubuntu-v7.4.img`
+   - `ubuntu-26.04-pipa-root.simg.gz`
+
+### Option 2: Locally (WSL2 or Linux PC)
+1. Install the required tools:
+   ```bash
+   sudo apt-get update && sudo apt-get install -y \
+     qemu-user-static binfmt-support e2fsprogs dosfstools \
+     android-sdk-libsparse-utils pigz python3 curl wget unzip git rsync kmod
+   sudo update-binfmts --enable qemu-aarch64
+   ```
+2. Build the kernel using `.github/workflows/build-pipa-v7.4.yml` (or your local kernel tree).
+3. Run the steps from `.github/workflows/build-ubuntu-pipa.yml` with `GITHUB_WORKSPACE` set to your build folder.
+
+*(During the build, `qemu-aarch64-static` is used only to set up the ARM64 image on a regular PC. It is removed before packaging — the tablet runs native ARM64.)*
+
+## How to Install
+First, unpack the rootfs image on your PC:
+```bash
+gunzip ubuntu-26.04-pipa-root.simg.gz
+```
+
+The bootloader must be unlocked. Your tablet needs a partition named `linux` for Ubuntu.
+
+### Option A: Linux Only
+1. Create a `linux` partition using the full available user storage (instead of Android's `userdata`).
+2. Reboot the tablet into **fastboot** (`Power + Volume Down`).
+3. Flash the images:
+   ```bash
+   fastboot flash boot_a boot-ubuntu-v7.4.img
+   fastboot flash linux ubuntu-26.04-pipa-root.simg
+   fastboot --set-active=a
+   fastboot reboot
+   ```
+
+### Option B: Dual-Boot (Linux + Android)
+1. Keep Android on **slot `b`** (`boot_b`, `dtbo_b`, `vendor_boot_b`, `super`).
+2. Split user storage into two partitions:
+   - `userdata` (`sda34`) — for Android
+   - `linux` (`sda35`) — for Ubuntu (the OS itself uses only **~4 GB**, so `20–40 GB` is a good starting size; it auto-expands to the full partition on first boot)
+   > Repartitioning `userdata` erases Android user data. Back up anything important first.
+3. Reboot the tablet into **fastboot** (`Power + Volume Down`) and flash **slot `a`**:
+   ```bash
+   fastboot flash boot_a boot-ubuntu-v7.4.img
+   fastboot flash linux ubuntu-26.04-pipa-root.simg
+   fastboot --set-active=a
+   fastboot reboot
+   ```
+
+### Important: `fastboot` May Freeze After Flashing
+Sometimes after sending the large `linux` image, `fastboot` hangs (or shows `???????????? fastboot`). Don't worry — the image is already written.
+1. Hold **Power + Volume Down** for ~10 seconds to force-reboot back into `fastboot`.
+2. Finish switching the slot and reboot:
+   ```bash
+   fastboot --set-active=a
+   fastboot reboot
+   ```
+
+## First Login
+- **Username:** `user`
+- **Password:** `ubuntu`
+- **Root password:** `ubuntu`
+
+Change your passwords after the first login.
+
+## Switching Between Linux and Android (Dual-Boot)
+> **Warning:** Do **not** use `qbootctl -s` from Linux on Xiaomi Pad 6 (`pipa`). It can corrupt A/B slot attributes / UFS metadata and trap both slots in `fastboot` (`Device Error`).
+
+- **From `fastboot` (recommended & safe):**
+  - **Linux (slot `a`):** `fastboot --set-active=a && fastboot reboot`
+  - **Android (slot `b`):** `fastboot --set-active=b && fastboot reboot`
+  - **Recovery (slot `b`):** `fastboot --set-active=b && fastboot reboot recovery`
+- **From Android (with root / Magisk):**
+  ```bash
+  su -c "bootctl set-active-boot-slot 0 && reboot"
+  ```
+  *(Or use a GUI app like [Switch My Slot](https://github.com/CEOofHell/Switch-My-Slot-Android); if your ROM doesn't include `bootctl`, install [bootctl-binary](https://github.com/roihershberg/bootctl-binary) via Magisk.)*
+
+## Good to Know
+- Auto-rotation takes ~10–20 seconds to become active after boot while the sensor service starts.
+- If you have the keyboard cover attached and tap a text box with your finger, GNOME may briefly show the on-screen keyboard until you press a physical key.
+- In dual-boot, keep an eye on Android updates — do not overwrite `boot_a` or `linux`.
 
 ## Credits
-
-Hardware support derived from [`pipa-mainline/linux`](https://github.com/pipa-mainline/linux) (`pipa/6.18.28`), rebased cleanly onto mainline Linux `v7.4`.
+Based on hardware support from [`pipa-mainline/linux`](https://github.com/pipa-mainline/linux), updated and packaged for mainline Linux `v7.4` and Ubuntu 26.04.
