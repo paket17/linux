@@ -357,6 +357,23 @@ jobs:
           WantedBy=multi-user.target
           EOF
 
+          # Patch script for iio-sensor-proxy 3.9 startup race (written outside chroot single-quoted bash -c)
+          sudo tee "$MNT/tmp/patch-iio.py" >/dev/null <<'PY'
+          path = "/tmp/build-sensors/iio-sensor-proxy/src/iio-sensor-proxy.c"
+          text = open(path, "r").read()
+          old = "\t\tDEVICE_FOR_TYPE(i) = sensor_device;\n"
+          new = (
+              "\t\tDEVICE_FOR_TYPE(i) = sensor_device;\n"
+              "\n"
+              "\t\tif (g_hash_table_size (data->clients[i]) > 0) {\n"
+              "\t\t\tdata->sensor_startup_dbus_event_delayed[i] = TRUE;\n"
+              "\t\t\tdriver_set_polling (sensor_device, TRUE);\n"
+              "\t\t}\n"
+          )
+          assert old in text, "Expected target line not found in iio-sensor-proxy.c"
+          open(path, "w").write(text.replace(old, new, 1))
+          PY
+
           # Prepare chroot mounts
           sudo cp /usr/bin/qemu-aarch64-static "$MNT/usr/bin/"
           sudo mount --bind /dev "$MNT/dev"
@@ -423,21 +440,8 @@ jobs:
               ldconfig
 
               git clone --branch 3.9 --depth=1 https://gitlab.freedesktop.org/hadess/iio-sensor-proxy.git /tmp/build-sensors/iio-sensor-proxy
-              python3 - <<'PY'
-          path = "/tmp/build-sensors/iio-sensor-proxy/src/iio-sensor-proxy.c"
-          text = open(path, "r").read()
-          old = "\t\tDEVICE_FOR_TYPE(i) = sensor_device;\n"
-          new = (
-              "\t\tDEVICE_FOR_TYPE(i) = sensor_device;\n"
-              "\n"
-              "\t\tif (g_hash_table_size (data->clients[i]) > 0) {\n"
-              "\t\t\tdata->sensor_startup_dbus_event_delayed[i] = TRUE;\n"
-              "\t\t\tdriver_set_polling (sensor_device, TRUE);\n"
-              "\t\t}\n"
-          )
-          assert old in text, "Expected target line not found in iio-sensor-proxy.c"
-          open(path, "w").write(text.replace(old, new, 1))
-          PY
+              python3 /tmp/patch-iio.py
+              rm -f /tmp/patch-iio.py
               meson setup /tmp/build-sensors/iio-sensor-proxy/build /tmp/build-sensors/iio-sensor-proxy \
                 --prefix=/usr -Dssc-support=enabled -Dtests=false -Dgtk_doc=false
               ninja -C /tmp/build-sensors/iio-sensor-proxy/build
