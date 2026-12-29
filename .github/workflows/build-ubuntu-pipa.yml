@@ -220,6 +220,42 @@ jobs:
           WantedBy=sysinit.target
           EOF
 
+          # Force S16LE output on pipa speakers (S24LE plays extremely quietly on AW88261)
+          sudo mkdir -p "$MNT/etc/wireplumber/wireplumber.conf.d"
+          sudo tee "$MNT/etc/wireplumber/wireplumber.conf.d/51-pipa-audio.conf" >/dev/null <<'EOF'
+          monitor.alsa.rules = [
+            {
+              matches = [
+                {
+                  node.name = "~alsa_output.platform-sound.*"
+                }
+              ]
+              actions = {
+                update-props = {
+                  audio.format = "S16LE"
+                  audio.rate = 48000
+                }
+              }
+            }
+          ]
+          EOF
+
+          # Set a stable locally-administered BT public address for QCA6390 on boot
+          sudo tee "$MNT/etc/systemd/system/pipa-bt-addr.service" >/dev/null <<'EOF'
+          [Unit]
+          Description=Configure QCA6390 Bluetooth public address for Xiaomi Pad 6
+          After=bluetooth.service sys-subsystem-bluetooth-devices-hci0.device
+          Wants=bluetooth.service
+
+          [Service]
+          Type=oneshot
+          ExecStart=/bin/bash -c 'for i in $(seq 1 15); do [ -e /sys/class/bluetooth/hci0 ] && break; sleep 1; done; [ -e /sys/class/bluetooth/hci0 ] || exit 0; btmgmt --index 0 info >/dev/null 2>&1 && exit 0; MID=$(cat /etc/machine-id); MAC=$(printf "02:%s:%s:%s:%s:%s" "${MID:0:2}" "${MID:2:2}" "${MID:4:2}" "${MID:6:2}" "${MID:8:2}"); btmgmt --index 0 public-addr "$MAC" || true; btmgmt --index 0 power on || true'
+          RemainAfterExit=yes
+
+          [Install]
+          WantedBy=multi-user.target
+          EOF
+
           # Prepare chroot mounts
           sudo cp /usr/bin/qemu-aarch64-static "$MNT/usr/bin/"
           sudo mount --bind /dev "$MNT/dev"
@@ -240,22 +276,37 @@ jobs:
 
               # Core system, GNOME minimal desktop, networking, audio, bluetooth, initramfs
               apt-get install -y --no-install-recommends \
-                systemd systemd-sysv dbus udev kmod sudo \
+                systemd systemd-sysv dbus udev kmod sudo ca-certificates gpg \
                 locales tzdata iproute2 iputils-ping \
-                network-manager wpasupplicant \
+                network-manager wpasupplicant wireless-regdb \
                 openssh-server curl wget nano less htop \
                 initramfs-tools e2fsprogs dosfstools \
                 linux-firmware \
-                pipewire pipewire-pulse pipewire-alsa wireplumber \
+                pipewire pipewire-pulse pipewire-alsa wireplumber rtkit \
                 bluez libspa-0.2-bluetooth \
                 gdm3 gnome-shell gnome-session gnome-terminal nautilus \
                 gnome-control-center gnome-settings-daemon \
+                gnome-keyring libpam-gnome-keyring \
                 gnome-software gnome-text-editor \
-                xdg-desktop-portal xdg-desktop-portal-gnome \
+                xdg-desktop-portal xdg-desktop-portal-gnome xdg-utils \
                 fonts-dejavu fonts-noto-core fonts-liberation \
                 mesa-vulkan-drivers libgl1-mesa-dri \
                 alsa-ucm-conf alsa-utils \
                 network-manager-gnome
+
+              # Install Firefox from Mozilla official APT repo (no snapd)
+              install -d -m 0755 /etc/apt/keyrings
+              curl -fsSL https://packages.mozilla.org/apt/repo-signing-key.gpg \
+                | gpg --dearmor -o /etc/apt/keyrings/packages.mozilla.org.gpg
+              echo "deb [signed-by=/etc/apt/keyrings/packages.mozilla.org.gpg] https://packages.mozilla.org/apt mozilla main" \
+                > /etc/apt/sources.list.d/mozilla.list
+              cat > /etc/apt/preferences.d/mozilla <<MOZ
+          Package: *
+          Pin: origin packages.mozilla.org
+          Pin-Priority: 1000
+          MOZ
+              apt-get update
+              apt-get install -y --no-install-recommends firefox
 
               locale-gen en_US.UTF-8 ru_RU.UTF-8
               update-locale LANG=en_US.UTF-8
@@ -267,15 +318,20 @@ jobs:
               echo "$USERNAME:$PASSWORD" | chpasswd
               echo "root:$PASSWORD" | chpasswd
 
-              # Ensure NetworkManager manages Wi-Fi
+              # Ensure NetworkManager manages Wi-Fi and /etc/resolv.conf directly (no systemd-resolved)
               mkdir -p /etc/NetworkManager/conf.d
               cat > /etc/NetworkManager/conf.d/10-globally-managed-devices.conf <<NM
           [keyfile]
           unmanaged-devices=none
           NM
+              cat > /etc/NetworkManager/conf.d/dns.conf <<NM
+          [main]
+          dns=default
+          rc-manager=file
+          NM
 
               # Enable core services
-              systemctl enable NetworkManager gdm3 bluetooth ssh pipa-resize-root.service || true
+              systemctl enable NetworkManager gdm3 bluetooth ssh pipa-resize-root.service pipa-bt-addr.service || true
               systemctl set-default graphical.target || true
 
               # Rebuild module deps & generate initramfs for our v7.4 kernel
@@ -290,9 +346,8 @@ jobs:
           # Copy initrd out before unmounting
           sudo cp "$MNT/boot/initrd.img-${KREL}" "$OUT/initrd.img-${KREL}"
 
-          # Restore systemd-resolved symlink and cleanup qemu binary
+          # Remove chroot static resolv.conf so NetworkManager writes live DNS on boot
           sudo rm -f "$MNT/etc/resolv.conf"
-          sudo ln -sf /run/systemd/resolve/stub-resolv.conf "$MNT/etc/resolv.conf"
           sudo rm -f "$MNT/usr/bin/qemu-aarch64-static"
 
           # Unmount cleanly

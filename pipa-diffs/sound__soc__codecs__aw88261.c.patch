@@ -1,0 +1,42 @@
+diff --git a/sound/soc/codecs/aw88261.c b/sound/soc/codecs/aw88261.c
+index e14df93e6..470424496 100644
+--- a/sound/soc/codecs/aw88261.c
++++ b/sound/soc/codecs/aw88261.c
+@@ -9,6 +9,8 @@
+ //
+ 
+ #include <linux/cleanup.h>
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
+ #include <linux/i2c.h>
+ #include <linux/firmware.h>
+ #include <linux/bitops.h>
+@@ -1256,6 +1258,14 @@ static const struct snd_soc_component_driver soc_codec_dev_aw88261 = {
+ 	.probe = aw88261_codec_probe,
+ };
+ 
++static void aw88261_hw_reset(struct aw88261 *aw88261)
++{
++	gpiod_set_value_cansleep(aw88261->reset_gpio, 0);
++	usleep_range(1000, 1010);
++	gpiod_set_value_cansleep(aw88261->reset_gpio, 1);
++	usleep_range(1000, 1010);
++}
++
+ static void aw88261_parse_channel_dt(struct aw88261 *aw88261)
+ {
+ 	struct aw_device *aw_dev = aw88261->aw_pa;
+@@ -1340,6 +1350,13 @@ static int aw88261_i2c_probe(struct i2c_client *i2c)
+ 
+ 	i2c_set_clientdata(i2c, aw88261);
+ 
++	aw88261->reset_gpio = devm_gpiod_get_optional(&i2c->dev, "reset", GPIOD_OUT_LOW);
++	if (IS_ERR(aw88261->reset_gpio))
++		return dev_err_probe(&i2c->dev, PTR_ERR(aw88261->reset_gpio),
++				     "failed to get reset gpio\n");
++	if (aw88261->reset_gpio)
++		aw88261_hw_reset(aw88261);
++
+ 	aw88261->regmap = devm_regmap_init_i2c(i2c, &aw88261_remap_config);
+ 	if (IS_ERR(aw88261->regmap)) {
+ 		ret = PTR_ERR(aw88261->regmap);

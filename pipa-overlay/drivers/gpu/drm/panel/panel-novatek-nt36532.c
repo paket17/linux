@@ -12,6 +12,7 @@
 
 #include <video/mipi_display.h>
 
+#include <drm/drm_of.h>
 #include <drm/drm_mipi_dsi.h>
 #include <drm/drm_modes.h>
 #include <drm/drm_panel.h>
@@ -26,6 +27,7 @@ struct nt36532 {
 	struct drm_dsc_config dsc;
 	struct regulator_bulk_data supplies[3];
 	struct gpio_desc *reset_gpio;
+	enum drm_panel_orientation orientation;
 	u8 display_maker;
 };
 
@@ -480,12 +482,20 @@ static int nt36532_get_modes(struct drm_panel *panel,
 	return drm_connector_helper_get_modes_fixed(connector, mode);
 }
 
+static enum drm_panel_orientation nt36532_get_orientation(struct drm_panel *panel)
+{
+	struct nt36532 *ctx = to_nt36532(panel);
+
+	return ctx->orientation;
+}
+
 static const struct drm_panel_funcs nt36532_panel_funcs = {
 	.prepare = nt36532_prepare,
 	.enable = nt36532_enable,
 	.disable = nt36532_disable,
 	.unprepare = nt36532_unprepare,
 	.get_modes = nt36532_get_modes,
+	.get_orientation = nt36532_get_orientation,
 };
 
 static int nt36532_probe(struct mipi_dsi_device *dsi)
@@ -518,6 +528,10 @@ static int nt36532_probe(struct mipi_dsi_device *dsi)
 	ctx->desc = of_device_get_match_data(dev);
 	if (!ctx->desc)
 		return -ENODEV;
+
+	ret = drm_of_get_panel_orientation(dev->of_node, &ctx->orientation);
+	if (ret < 0)
+		return dev_err_probe(dev, ret, "Failed to get orientation\n");
 
 	dsi_sec = of_graph_get_remote_node(dsi->dev.of_node, 1, -1);
 

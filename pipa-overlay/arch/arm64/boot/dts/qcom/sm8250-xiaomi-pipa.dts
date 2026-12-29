@@ -689,6 +689,7 @@
 		enn-supply = <&bl_vddneg_5p5>;
 		reset-gpios = <&tlmm 75 GPIO_ACTIVE_HIGH>;
 		backlight = <&backlight>;
+		rotation = <90>;
 		pinctrl-0 = <&sde_dsi_active &sde_te_active_sleep>;
 		pinctrl-1 = <&sde_dsi_sleep &sde_te_active_sleep>;
 		pinctrl-names = "default", "sleep";
@@ -755,6 +756,7 @@
 		status = "okay";
 		reg = <0x36>;
 		#sound-dai-cells = <0>;
+		sound-name-prefix = "PR";
 		reset-gpios = <&tlmm 144 GPIO_ACTIVE_HIGH>;
 		awinic,audio-channel = <0>;  /* Channel 1 for right front */
 		awinic,sync-flag;
@@ -767,6 +769,7 @@
 		status = "okay";
 		reg = <0x37>;
 		#sound-dai-cells = <0>;
+		sound-name-prefix = "SL";
 		reset-gpios = <&tlmm 62 GPIO_ACTIVE_HIGH>;
 		awinic,audio-channel = <1>;  /* Channel 2 for left surround */
 		awinic,sync-flag;
@@ -804,6 +807,7 @@
 		status = "okay";
 		reg = <0x34>;
 		#sound-dai-cells = <0>;
+		sound-name-prefix = "PL";
 		reset-gpios = <&tlmm 6 GPIO_ACTIVE_HIGH>;
 		awinic,audio-channel = <2>;  /* Channel 0 for left front */
 		awinic,sync-flag;
@@ -815,6 +819,7 @@
 		status = "okay";
 		reg = <0x35>;
 		#sound-dai-cells = <0>;
+		sound-name-prefix = "SR";
 		reset-gpios = <&tlmm 78 GPIO_ACTIVE_HIGH>;
 		awinic,audio-channel = <3>;  /* Channel 3 for right surround */
 		awinic,sync-flag;

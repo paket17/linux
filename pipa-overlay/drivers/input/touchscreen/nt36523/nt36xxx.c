@@ -1098,7 +1098,8 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
 			} else if (pen_format_id == 0xF0) {
 				// report Pen ID
 			} else {
-				NVT_ERR("Unknown pen format id!\n");
+				pr_err_ratelimited("[NVT-ts-spi] %s %d: Unknown pen format id: 0x%02x\n",
+						   __func__, __LINE__, pen_format_id);
 				goto XFER_ERROR;
 			}
 		} else { // pen_format_id = 0xFF, i.e. no pen present
