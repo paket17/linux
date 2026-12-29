@@ -92,15 +92,21 @@ Change your passwords after the first login.
 ## Switching Between Linux and Android (Dual-Boot)
 > **Warning:** Do **not** use `qbootctl -s` from Linux on Xiaomi Pad 6 (`pipa`). It can corrupt A/B slot attributes / UFS metadata and trap both slots in `fastboot` (`Device Error`).
 
-- **From `fastboot` (recommended & safe):**
+Use the included **`pipa-slot-switch`** tool (source: [`tools/pipa-slot-switch.c`](tools/pipa-slot-switch.c)). It safely swaps A/B `TYPE_GUID`s by base name on `/dev/sde`, updates `AB_FLAG`s on `sdb`/`sdc`/`sde`, and switches UFS `bBootLunEn` with read-back verification — **no PC required**:
+
+- **From Linux (slot `a` → Android slot `b`):**
+  ```bash
+  sudo pipa-slot-switch b && sudo reboot
+  ```
+- **From Android (slot `b` → Linux slot `a`, with Magisk / root):**
+  ```bash
+  su -c "/data/adb/pipa-slot-switch a && reboot"
+  ```
+  *(Or tap the **Action** button on the `pipa-switch-linux` module in Magisk.)*
+- **From `fastboot` (PC fallback):**
   - **Linux (slot `a`):** `fastboot --set-active=a && fastboot reboot`
   - **Android (slot `b`):** `fastboot --set-active=b && fastboot reboot`
   - **Recovery (slot `b`):** `fastboot --set-active=b && fastboot reboot recovery`
-- **From Android (with root / Magisk):**
-  ```bash
-  su -c "bootctl set-active-boot-slot 0 && reboot"
-  ```
-  *(Or use a GUI app like [Switch My Slot](https://github.com/CEOofHell/Switch-My-Slot-Android); if your ROM doesn't include `bootctl`, install [bootctl-binary](https://github.com/roihershberg/bootctl-binary) via Magisk.)*
 
 ## Good to Know
 - Auto-rotation takes ~10–20 seconds to become active after boot while the sensor service starts.

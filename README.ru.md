@@ -92,15 +92,21 @@ gunzip ubuntu-26.04-pipa-root.simg.gz
 ## Переключение между Linux и Android (Dual-boot)
 > **Важно:** **не** используйте `qbootctl -s` из Linux на Xiaomi Pad 6 (`pipa`). Он может повредить атрибуты A/B-слотов / UFS-метаданные и запереть оба слота в `fastboot` (`Device Error`).
 
-- **Из режима `fastboot` (безопасно и надёжно):**
+Используйте встроенную утилиту **`pipa-slot-switch`** (исходник: [`tools/pipa-slot-switch.c`](tools/pipa-slot-switch.c)). Она безопасно меняет местами `TYPE_GUID` всех A/B-пар на `/dev/sde` по базовому имени, обновляет флаги `AB_FLAG` на `sdb`/`sdc`/`sde` и переключает UFS `bBootLunEn` с проверкой обратным чтением — **ПК не нужен**:
+
+- **Из Linux (slot `a` → Android slot `b`):**
+  ```bash
+  sudo pipa-slot-switch b && sudo reboot
+  ```
+- **Из Android (slot `b` → Linux slot `a`, с Magisk / root):**
+  ```bash
+  su -c "/data/adb/pipa-slot-switch a && reboot"
+  ```
+  *(Либо нажмите кнопку **Action** у модуля `pipa-switch-linux` в Magisk.)*
+- **Из режима `fastboot` (запасной вариант с ПК):**
   - **Linux (slot `a`):** `fastboot --set-active=a && fastboot reboot`
   - **Android (slot `b`):** `fastboot --set-active=b && fastboot reboot`
   - **Recovery (slot `b`):** `fastboot --set-active=b && fastboot reboot recovery`
-- **Из Android (с root / Magisk):**
-  ```bash
-  su -c "bootctl set-active-boot-slot 0 && reboot"
-  ```
-  *(Либо через приложение [Switch My Slot](https://github.com/CEOofHell/Switch-My-Slot-Android); если в прошивке нет `bootctl`, поставьте модуль [bootctl-binary](https://github.com/roihershberg/bootctl-binary) в Magisk.)*
 
 ## Полезно знать
 - После включения автоповорот запускается не мгновенно — ему нужно ~10–20 секунд на старт службы датчиков.
