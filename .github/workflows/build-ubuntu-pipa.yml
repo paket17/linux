@@ -249,8 +249,109 @@ jobs:
 
           [Service]
           Type=oneshot
-          ExecStart=/bin/bash -c 'for i in $(seq 1 15); do [ -e /sys/class/bluetooth/hci0 ] && break; sleep 1; done; [ -e /sys/class/bluetooth/hci0 ] || exit 0; btmgmt --index 0 info >/dev/null 2>&1 && exit 0; MID=$(cat /etc/machine-id); MAC=$(printf "02:%s:%s:%s:%s:%s" "${MID:0:2}" "${MID:2:2}" "${MID:4:2}" "${MID:6:2}" "${MID:8:2}"); btmgmt --index 0 public-addr "$MAC" || true; btmgmt --index 0 power on || true'
+          TimeoutStartSec=25
+          ExecStart=/bin/bash -c 'for i in $(seq 1 15); do [ -e /sys/class/bluetooth/hci0 ] && break; sleep 1; done; [ -e /sys/class/bluetooth/hci0 ] || exit 0; timeout 3 btmgmt --index 0 info >/dev/null 2>&1 && exit 0; MID=$(cat /etc/machine-id); MAC=$(printf "02:%s:%s:%s:%s:%s" "${MID:0:2}" "${MID:2:2}" "${MID:4:2}" "${MID:6:2}" "${MID:8:2}"); timeout 3 btmgmt --index 0 public-addr "$MAC" || true; timeout 3 btmgmt --index 0 power on || true'
           RemainAfterExit=yes
+
+          [Install]
+          WantedBy=multi-user.target
+          EOF
+
+          # Configure hexagonrpcd for Xiaomi Pad 6 SDSP sensor service
+          sudo mkdir -p "$MNT/etc/systemd/system/hexagonrpcd.service.d"
+          sudo tee "$MNT/etc/systemd/system/hexagonrpcd.service.d/pipa.conf" >/dev/null <<'EOF'
+          [Unit]
+          ConditionPathExists=
+          ConditionPathExists=/dev/fastrpc-sdsp
+          After=local-fs.target
+          [Service]
+          ExecStart=
+          ExecStart=/usr/libexec/hexagonrpc/hexagonrpcd -f /dev/fastrpc-sdsp -d sdsp -s -R /usr/share/qcom/sm8250/Xiaomi/pipa/
+          Restart=on-failure
+          RestartSec=3
+          EOF
+
+          # Enable SSC accelerometer & set mount matrix for Xiaomi Pad 6
+          sudo mkdir -p "$MNT/usr/lib/udev/rules.d"
+          sudo tee "$MNT/usr/lib/udev/rules.d/81-libssc-xiaomi-pipa.rules" >/dev/null <<'EOF'
+          # iio-sensor-proxy with libssc: enable accelerometer and set mount matrix on Xiaomi Pad 6
+          SUBSYSTEM=="misc", KERNEL=="fastrpc-*", ENV{ACCEL_MOUNT_MATRIX}="-1, 0, 0; 0, -1, 0; 0, 0, -1"
+          SUBSYSTEM=="misc", KERNEL=="fastrpc-sdsp*", ENV{IIO_SENSOR_PROXY_TYPE}+="ssc-accel"
+          EOF
+
+          # Keep Nanosic 803 keyboard & touchpad active when SW_TABLET_MODE=1
+          sudo mkdir -p "$MNT/etc/libinput"
+          sudo tee "$MNT/etc/libinput/local-overrides.quirks" >/dev/null <<'EOF'
+          [Xiaomi Pad 6 Keyboard Cover]
+          MatchName=Nanosic 803 keyboard
+          AttrKeyboardIntegration=external
+          ModelTabletModeNoSuspend=1
+
+          [Xiaomi Pad 6 Keyboard Cover Touchpad]
+          MatchName=Nanosic 803 touchpad
+          AttrInputProp=+INPUT_PROP_BUTTONPAD
+          ModelTabletModeNoSuspend=1
+          EOF
+
+          # Virtual SW_TABLET_MODE=1 switch so Mutter enables auto-rotation both with & without keyboard cover
+          sudo tee "$MNT/usr/local/bin/pipa-tablet-mode" >/dev/null <<'PY'
+          #!/usr/bin/env python3
+          import fcntl, os, signal, struct, time
+
+          UI_SET_EVBIT   = 0x40045564
+          UI_SET_SWBIT   = 0x4004556d
+          UI_DEV_SETUP   = 0x405c5503
+          UI_DEV_CREATE  = 0x5501
+          UI_DEV_DESTROY = 0x5502
+
+          EV_SYN = 0x00
+          SYN_REPORT = 0x00
+          EV_SW = 0x05
+          SW_TABLET_MODE = 0x01
+          BUS_VIRTUAL = 0x06
+
+          running = True
+          def stop(_sig, _frame):
+              global running
+              running = False
+
+          signal.signal(signal.SIGTERM, stop)
+          signal.signal(signal.SIGINT, stop)
+
+          fd = os.open('/dev/uinput', os.O_WRONLY | os.O_NONBLOCK)
+          try:
+              fcntl.ioctl(fd, UI_SET_EVBIT, EV_SW)
+              fcntl.ioctl(fd, UI_SET_SWBIT, SW_TABLET_MODE)
+              name = b'Xiaomi Pad 6 Tablet Mode Switch'.ljust(80, b'\x00')
+              setup = struct.pack('<HHHH80sI', BUS_VIRTUAL, 0x1234, 0x5679, 1, name, 0)
+              fcntl.ioctl(fd, UI_DEV_SETUP, setup)
+              fcntl.ioctl(fd, UI_DEV_CREATE)
+              time.sleep(0.2)
+              ev = struct.pack('<qqHHi', 0, 0, EV_SW, SW_TABLET_MODE, 1)
+              syn = struct.pack('<qqHHi', 0, 0, EV_SYN, SYN_REPORT, 0)
+              os.write(fd, ev + syn)
+              while running:
+                  time.sleep(3600)
+          finally:
+              try:
+                  fcntl.ioctl(fd, UI_DEV_DESTROY)
+              except OSError:
+                  pass
+              os.close(fd)
+          PY
+          sudo chmod +x "$MNT/usr/local/bin/pipa-tablet-mode"
+
+          sudo tee "$MNT/etc/systemd/system/pipa-tablet-mode.service" >/dev/null <<'EOF'
+          [Unit]
+          Description=Virtual SW_TABLET_MODE=1 switch for Xiaomi Pad 6 auto-rotation
+          After=systemd-udevd.service
+          Before=display-manager.service gdm.service gdm3.service
+
+          [Service]
+          Type=simple
+          ExecStart=/usr/local/bin/pipa-tablet-mode
+          Restart=on-failure
+          RestartSec=2
 
           [Install]
           WantedBy=multi-user.target
@@ -306,7 +407,44 @@ jobs:
           Pin-Priority: 1000
           MOZ
               apt-get update
-              apt-get install -y --no-install-recommends firefox
+              apt-get install -y --no-install-recommends firefox hexagonrpcd
+
+              # Build & install libssc + patched iio-sensor-proxy 3.9 for SSC auto-rotation and ALS
+              BUILD_DEPS="git meson ninja-build pkg-config gcc \
+                libglib2.0-dev libgudev-1.0-dev libpolkit-gobject-1-dev \
+                libqmi-glib-dev libqrtr-glib-dev \
+                libprotobuf-c-dev protobuf-c-compiler protobuf-compiler python3-dev"
+              apt-get install -y --no-install-recommends $BUILD_DEPS
+              mkdir -p /tmp/build-sensors
+              git clone --depth=1 https://codeberg.org/DylanVanAssche/libssc.git /tmp/build-sensors/libssc
+              meson setup /tmp/build-sensors/libssc/build /tmp/build-sensors/libssc --prefix=/usr
+              ninja -C /tmp/build-sensors/libssc/build
+              ninja -C /tmp/build-sensors/libssc/build install
+              ldconfig
+
+              git clone --branch 3.9 --depth=1 https://gitlab.freedesktop.org/hadess/iio-sensor-proxy.git /tmp/build-sensors/iio-sensor-proxy
+              python3 - <<'PY'
+          path = "/tmp/build-sensors/iio-sensor-proxy/src/iio-sensor-proxy.c"
+          text = open(path, "r").read()
+          old = "\t\tDEVICE_FOR_TYPE(i) = sensor_device;\n"
+          new = (
+              "\t\tDEVICE_FOR_TYPE(i) = sensor_device;\n"
+              "\n"
+              "\t\tif (g_hash_table_size (data->clients[i]) > 0) {\n"
+              "\t\t\tdata->sensor_startup_dbus_event_delayed[i] = TRUE;\n"
+              "\t\t\tdriver_set_polling (sensor_device, TRUE);\n"
+              "\t\t}\n"
+          )
+          assert old in text, "Expected target line not found in iio-sensor-proxy.c"
+          open(path, "w").write(text.replace(old, new, 1))
+          PY
+              meson setup /tmp/build-sensors/iio-sensor-proxy/build /tmp/build-sensors/iio-sensor-proxy \
+                --prefix=/usr -Dssc-support=enabled -Dtests=false -Dgtk_doc=false
+              ninja -C /tmp/build-sensors/iio-sensor-proxy/build
+              ninja -C /tmp/build-sensors/iio-sensor-proxy/build install
+              ldconfig
+              rm -rf /tmp/build-sensors
+              apt-get purge -y $BUILD_DEPS
 
               locale-gen en_US.UTF-8 ru_RU.UTF-8
               update-locale LANG=en_US.UTF-8
@@ -331,7 +469,10 @@ jobs:
           NM
 
               # Enable core services
-              systemctl enable NetworkManager gdm3 bluetooth ssh pipa-resize-root.service pipa-bt-addr.service || true
+              systemctl enable NetworkManager gdm3 bluetooth ssh \
+                pipa-resize-root.service pipa-bt-addr.service \
+                hexagonrpcd.service iio-sensor-proxy.service pipa-tablet-mode.service || true
+              systemctl disable droid-juicer.service q6voiced.service bootmac-bluetooth.service 2>/dev/null || true
               systemctl set-default graphical.target || true
 
               # Rebuild module deps & generate initramfs for our v7.4 kernel
