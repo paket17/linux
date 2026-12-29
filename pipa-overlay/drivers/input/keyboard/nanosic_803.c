@@ -300,9 +300,10 @@ static int nanosic_send_command(struct nanosic_803_priv *nanosic_dev, char *cmd,
 		return -EINVAL;
 	}
 
-	if (length_total > cmd_size) {
-		dev_err(nanosic_dev->dev, "Calculated total length (%d bytes) exceeds command size (%zu bytes)\n",
-			length_total, cmd_size);
+	/* cmd contains header + data; this function appends the trailing checksum byte. */
+	if (8 + message_header->data_length > cmd_size) {
+		dev_err(nanosic_dev->dev, "Calculated payload length (%d bytes) exceeds command size (%zu bytes)\n",
+			8 + message_header->data_length, cmd_size);
 		return -EINVAL;
 	}
 
