@@ -370,173 +370,301 @@ jobs:
           # Verified A/B dual-boot slot switcher (CLI only — no desktop shortcut baked in)
           sudo tee "$MNT/usr/local/bin/pipa-slot-switch" >/dev/null <<'PY'
           #!/usr/bin/env python3
-          """Exact A/B slot switcher for Xiaomi Pad 6 (pipa).
-          Matches real fastboot --set-active behavior verified on hardware:
-            1. /dev/sde: swaps TYPE_GUID (bytes 0..15) for all *_a <-> *_b pairs by base name
-               and updates AB_FLAG (byte 54): boot_<target>=0x37, boot_<other>=0x32,
-               all other *_<target>=0x04, *_<other>=0x00 (primary + backup GPT + CRCs).
-            2. /dev/sdb (xbl_a/xbl_config_a) & /dev/sdc (xbl_b/xbl_config_b):
-               sets AB_FLAG=0x04 on target slot, 0x00 on inactive slot (primary + backup GPT + CRCs).
-            3. /dev/bsg/ufs-bsg0: sets UFS attribute bBootLunEn to 1 (slot a) or 2 (slot b)
-               and verifies by read-back.
-          """
-          import argparse, ctypes, fcntl, os, struct, zlib
+          """A/B slot switcher for Xiaomi Pad 6 (pipa).
 
-          BS = 4096
-          BSG_DEV = "/dev/bsg/ufs-bsg0"
+          Does the same 3 things as `fastboot --set-active`:
+            1. On /dev/sde: swaps TYPE_GUIDs for all *_a <-> *_b pairs and updates AB flags.
+            2. On /dev/sdb (xbl_a) & /dev/sdc (xbl_b): updates AB flags.
+            3. Switches UFS bBootLunEn (1 = slot a, 2 = slot b) via /dev/bsg/ufs-bsg0.
+          """
+          import argparse
+          import ctypes
+          import fcntl
+          import os
+          import struct
+          import zlib
+
+          BLOCK_SIZE = 4096
+          BSG_DEVICE = "/dev/bsg/ufs-bsg0"
           SG_IO = 0x2285
 
-          def crc32(b):
-              return zlib.crc32(b) & 0xffffffff
+          FLAG_OFFSET = 54
+          FLAG_ACTIVE = 0x04
+          FLAG_INACTIVE = 0x00
+          FLAG_BOOT_ACTIVE = 0x37
+          FLAG_BOOT_INACTIVE = 0x32
 
-          class sg_io_v4(ctypes.Structure):
+
+          def crc32(data):
+              return zlib.crc32(data) & 0xFFFFFFFF
+
+
+          class SgIoV4(ctypes.Structure):
               _fields_ = [
-                  ("guard", ctypes.c_int32), ("protocol", ctypes.c_uint32), ("subprotocol", ctypes.c_uint32),
-                  ("request_len", ctypes.c_uint32), ("request", ctypes.c_uint64), ("request_tag", ctypes.c_uint64),
-                  ("request_attr", ctypes.c_uint32), ("request_priority", ctypes.c_uint32), ("request_extra", ctypes.c_uint32),
-                  ("max_response_len", ctypes.c_uint32), ("response", ctypes.c_uint64),
-                  ("dout_iovec_count", ctypes.c_uint32), ("dout_xfer_len", ctypes.c_uint32),
-                  ("din_iovec_count", ctypes.c_uint32), ("din_xfer_len", ctypes.c_uint32),
-                  ("dout_xferp", ctypes.c_uint64), ("din_xferp", ctypes.c_uint64),
-                  ("timeout", ctypes.c_uint32), ("flags", ctypes.c_uint32), ("usr_ptr", ctypes.c_uint64),
-                  ("spare_in", ctypes.c_uint32), ("driver_status", ctypes.c_uint32),
-                  ("transport_status", ctypes.c_uint32), ("device_status", ctypes.c_uint32),
-                  ("retry_delay", ctypes.c_uint32), ("info", ctypes.c_uint32), ("duration", ctypes.c_uint32),
-                  ("response_len", ctypes.c_uint32), ("din_resid", ctypes.c_int32), ("dout_resid", ctypes.c_int32),
-                  ("generated_tag", ctypes.c_uint64), ("spare_out", ctypes.c_uint32), ("padding", ctypes.c_uint32),
+                  ("guard", ctypes.c_int32),
+                  ("protocol", ctypes.c_uint32),
+                  ("subprotocol", ctypes.c_uint32),
+                  ("request_len", ctypes.c_uint32),
+                  ("request", ctypes.c_uint64),
+                  ("request_tag", ctypes.c_uint64),
+                  ("request_attr", ctypes.c_uint32),
+                  ("request_priority", ctypes.c_uint32),
+                  ("request_extra", ctypes.c_uint32),
+                  ("max_response_len", ctypes.c_uint32),
+                  ("response", ctypes.c_uint64),
+                  ("dout_iovec_count", ctypes.c_uint32),
+                  ("dout_xfer_len", ctypes.c_uint32),
+                  ("din_iovec_count", ctypes.c_uint32),
+                  ("din_xfer_len", ctypes.c_uint32),
+                  ("dout_xferp", ctypes.c_uint64),
+                  ("din_xferp", ctypes.c_uint64),
+                  ("timeout", ctypes.c_uint32),
+                  ("flags", ctypes.c_uint32),
+                  ("usr_ptr", ctypes.c_uint64),
+                  ("spare_in", ctypes.c_uint32),
+                  ("driver_status", ctypes.c_uint32),
+                  ("transport_status", ctypes.c_uint32),
+                  ("device_status", ctypes.c_uint32),
+                  ("retry_delay", ctypes.c_uint32),
+                  ("info", ctypes.c_uint32),
+                  ("duration", ctypes.c_uint32),
+                  ("response_len", ctypes.c_uint32),
+                  ("din_resid", ctypes.c_int32),
+                  ("dout_resid", ctypes.c_int32),
+                  ("generated_tag", ctypes.c_uint64),
+                  ("spare_out", ctypes.c_uint32),
+                  ("padding", ctypes.c_uint32),
               ]
 
-          def ufs_boot_lun(write_val=None):
-              is_write = write_val is not None
-              hdr = bytearray(12)
-              hdr[0] = 0x16
-              hdr[5] = 0x81 if is_write else 0x01
-              qr = struct.pack(">BBBBHHIII", 0x04 if is_write else 0x03, 0x00, 0, 0, 0, 0, write_val or 0, 0, 0)
-              req = struct.pack("<I", 0x16) + bytes(hdr) + qr
-              rb = ctypes.create_string_buffer(req, 36)
-              pb = ctypes.create_string_buffer(40)
-              io = sg_io_v4()
-              io.guard = ord("Q")
-              io.protocol = 0
-              io.subprotocol = 2
-              io.request_len = 36
-              io.request = ctypes.addressof(rb)
-              io.max_response_len = 40
-              io.response = ctypes.addressof(pb)
-              io.timeout = 5000
-              fd = os.open(BSG_DEV, os.O_RDWR)
+
+          def ufs_boot_lun(new_value=None):
+              """Read or write UFS bBootLunEn attribute (1 = slot a, 2 = slot b)."""
+              is_write = new_value is not None
+
+              header = bytearray(12)
+              header[0] = 0x16  # UPIU_TRANSACTION_QUERY_REQ
+              header[5] = 0x81 if is_write else 0x01  # write / read query function
+
+              query = struct.pack(
+                  ">BBBBHHIII",
+                  0x04 if is_write else 0x03,  # WRITE_ATTR / READ_ATTR
+                  0x00,                        # QUERY_ATTR_IDN_BOOT_LU_EN
+                  0, 0, 0, 0,
+                  new_value or 0,
+                  0, 0,
+              )
+              request = struct.pack("<I", 0x16) + bytes(header) + query
+              req_buf = ctypes.create_string_buffer(request, len(request))
+              rep_buf = ctypes.create_string_buffer(40)
+
+              io = SgIoV4(
+                  guard=ord("Q"),
+                  protocol=0,       # BSG_PROTOCOL_SCSI
+                  subprotocol=2,    # BSG_SUB_PROTOCOL_SCSI_TRANSPORT
+                  request_len=len(request),
+                  request=ctypes.addressof(req_buf),
+                  max_response_len=len(rep_buf),
+                  response=ctypes.addressof(rep_buf),
+                  timeout=5000,
+              )
+
+              fd = os.open(BSG_DEVICE, os.O_RDWR)
               try:
                   fcntl.ioctl(fd, SG_IO, io)
               finally:
                   os.close(fd)
-              r = pb.raw
-              result = struct.unpack_from("<i", r, 0)[0]
-              resp = r[14]
-              val = struct.unpack_from(">I", r, 28)[0]
-              if result != 0 or resp != 0:
-                  raise RuntimeError(f"UFS BSG failed: result={result} resp=0x{resp:02x}")
-              return val
 
-          def read_gpt(dev, writable):
-              fd = os.open(dev, (os.O_RDWR | os.O_SYNC) if writable else os.O_RDONLY)
-              size = os.lseek(fd, 0, os.SEEK_END)
-              total_lbas = size // BS
-              os.lseek(fd, 0, os.SEEK_SET)
-              prim = bytearray(os.read(fd, 8 * BS))
-              hdr = bytearray(prim[BS:2*BS])
-              sig, rev, hdr_sz, hdr_crc, res, cur_lba, bak_lba, first_lba, last_lba, disk_guid, part_lba, num_parts, part_sz, part_crc = struct.unpack_from("<8sIIIIQQQQ16sQIII", hdr, 0)
-              assert sig == b"EFI PART" and cur_lba == 1 and part_lba == 2 and part_sz == 128, f"Bad primary GPT on {dev}"
-              assert bak_lba == total_lbas - 1, f"Bad bak_lba on {dev}: {bak_lba} vs {total_lbas - 1}"
-              hc = bytearray(hdr[:hdr_sz]); struct.pack_into("<I", hc, 16, 0)
-              assert crc32(hc) == hdr_crc, f"Primary hdr CRC mismatch on {dev}"
-              ent_bytes = num_parts * part_sz
-              entries = bytearray(prim[2*BS : 2*BS + ent_bytes])
-              assert crc32(entries) == part_crc, f"Primary entries CRC mismatch on {dev}"
-              os.lseek(fd, bak_lba * BS, os.SEEK_SET)
-              bhdr = bytearray(os.read(fd, BS))
-              bsig, brev, bhdr_sz, bhdr_crc, bres, bcur_lba, bbak_lba, bfirst_lba, blast_lba, bdisk_guid, bpart_lba, bnum_parts, bpart_sz, bpart_crc = struct.unpack_from("<8sIIIIQQQQ16sQIII", bhdr, 0)
-              assert bsig == b"EFI PART" and bcur_lba == bak_lba and bbak_lba == 1 and bpart_crc == part_crc, f"Bad backup GPT on {dev}"
-              bc = bytearray(bhdr[:bhdr_sz]); struct.pack_into("<I", bc, 16, 0)
-              assert crc32(bc) == bhdr_crc, f"Backup hdr CRC mismatch on {dev}"
-              return fd, hdr, hdr_sz, bhdr, bhdr_sz, bpart_lba, bak_lba, num_parts, part_sz, entries
+              reply = rep_buf.raw
+              result = struct.unpack_from("<i", reply, 0)[0]
+              status = reply[14]
+              value = struct.unpack_from(">I", reply, 28)[0]
 
-          def write_gpt(fd, dev, hdr, hdr_sz, bhdr, bhdr_sz, bpart_lba, bak_lba, entries):
-              pcrc = crc32(entries)
-              struct.pack_into("<I", hdr, 88, pcrc)
-              struct.pack_into("<I", hdr, 16, 0)
-              struct.pack_into("<I", hdr, 16, crc32(hdr[:hdr_sz]))
-              struct.pack_into("<I", bhdr, 88, pcrc)
-              struct.pack_into("<I", bhdr, 16, 0)
-              struct.pack_into("<I", bhdr, 16, crc32(bhdr[:bhdr_sz]))
-              ent_bytes = len(entries)
-              os.lseek(fd, 2 * BS, os.SEEK_SET); assert os.write(fd, entries) == ent_bytes
-              os.lseek(fd, 1 * BS, os.SEEK_SET); assert os.write(fd, hdr) == BS
-              os.lseek(fd, bpart_lba * BS, os.SEEK_SET); assert os.write(fd, entries) == ent_bytes
-              os.lseek(fd, bak_lba * BS, os.SEEK_SET); assert os.write(fd, bhdr) == BS
-              os.fsync(fd)
-              os.lseek(fd, 2 * BS, os.SEEK_SET); assert os.read(fd, ent_bytes) == entries, f"Verify failed on {dev} primary"
-              os.lseek(fd, bpart_lba * BS, os.SEEK_SET); assert os.read(fd, ent_bytes) == entries, f"Verify failed on {dev} backup"
+              if result != 0 or status != 0:
+                  raise RuntimeError(f"UFS query failed: result={result}, status=0x{status:02x}")
+              return value
+
+
+          class GptDisk:
+              def __init__(self, path, writable=False):
+                  self.path = path
+                  flags = (os.O_RDWR | os.O_SYNC) if writable else os.O_RDONLY
+                  self.fd = os.open(path, flags)
+
+                  size = os.lseek(self.fd, 0, os.SEEK_END)
+                  total_lbas = size // BLOCK_SIZE
+
+                  self.hdr = bytearray(self._read_lba(1))
+                  self.hdr_size = struct.unpack_from("<I", self.hdr, 12)[0]
+                  self.bak_lba = struct.unpack_from("<Q", self.hdr, 32)[0]
+                  self.num_parts = struct.unpack_from("<I", self.hdr, 80)[0]
+                  self.part_size = struct.unpack_from("<I", self.hdr, 84)[0]
+                  part_crc = struct.unpack_from("<I", self.hdr, 88)[0]
+
+                  assert self.hdr[:8] == b"EFI PART", f"Invalid GPT signature on {path}"
+                  assert self.bak_lba == total_lbas - 1, f"Unexpected backup LBA on {path}"
+                  assert self.part_size == 128, f"Unexpected entry size on {path}"
+                  assert self._header_crc(self.hdr) == struct.unpack_from("<I", self.hdr, 16)[0]
+
+                  self.entries = bytearray(self._read_bytes(2 * BLOCK_SIZE, self.num_parts * self.part_size))
+                  assert crc32(self.entries) == part_crc, f"Primary entries CRC mismatch on {path}"
+
+                  self.bak_hdr = bytearray(self._read_lba(self.bak_lba))
+                  self.bak_part_lba = struct.unpack_from("<Q", self.bak_hdr, 72)[0]
+                  assert self.bak_hdr[:8] == b"EFI PART", f"Invalid backup GPT on {path}"
+                  assert self._header_crc(self.bak_hdr) == struct.unpack_from("<I", self.bak_hdr, 16)[0]
+                  assert struct.unpack_from("<I", self.bak_hdr, 88)[0] == part_crc
+
+              def _read_bytes(self, offset, length):
+                  os.lseek(self.fd, offset, os.SEEK_SET)
+                  return os.read(self.fd, length)
+
+              def _read_lba(self, lba):
+                  return self._read_bytes(lba * BLOCK_SIZE, BLOCK_SIZE)
+
+              def _header_crc(self, header):
+                  hdr_size = struct.unpack_from("<I", header, 12)[0]
+                  copy = bytearray(header[:hdr_size])
+                  struct.pack_into("<I", copy, 16, 0)
+                  return crc32(copy)
+
+              def _update_header(self, header, entries_crc):
+                  struct.pack_into("<I", header, 88, entries_crc)
+                  struct.pack_into("<I", header, 16, 0)
+                  struct.pack_into("<I", header, 16, self._header_crc(header))
+
+              def entry_name(self, index):
+                  start = index * self.part_size
+                  type_guid = self.entries[start : start + 16]
+                  if type_guid == b"\x00" * 16:
+                      return ""
+                  raw_name = self.entries[start + 56 : start + 128]
+                  return raw_name.decode("utf-16le").rstrip("\x00")
+
+              def get_flag(self, index):
+                  return self.entries[index * self.part_size + FLAG_OFFSET]
+
+              def set_flag(self, index, value):
+                  self.entries[index * self.part_size + FLAG_OFFSET] = value
+
+              def swap_type_guid(self, idx_a, idx_b):
+                  off_a = idx_a * self.part_size
+                  off_b = idx_b * self.part_size
+                  guid_a = bytes(self.entries[off_a : off_a + 16])
+                  guid_b = bytes(self.entries[off_b : off_b + 16])
+                  self.entries[off_a : off_a + 16] = guid_b
+                  self.entries[off_b : off_b + 16] = guid_a
+
+              def save(self):
+                  entries_crc = crc32(self.entries)
+                  self._update_header(self.hdr, entries_crc)
+                  self._update_header(self.bak_hdr, entries_crc)
+
+                  os.lseek(self.fd, 2 * BLOCK_SIZE, os.SEEK_SET)
+                  os.write(self.fd, self.entries)
+                  os.lseek(self.fd, 1 * BLOCK_SIZE, os.SEEK_SET)
+                  os.write(self.fd, self.hdr)
+
+                  os.lseek(self.fd, self.bak_part_lba * BLOCK_SIZE, os.SEEK_SET)
+                  os.write(self.fd, self.entries)
+                  os.lseek(self.fd, self.bak_lba * BLOCK_SIZE, os.SEEK_SET)
+                  os.write(self.fd, self.bak_hdr)
+
+                  os.fsync(self.fd)
+
+                  # Verify both copies were written cleanly
+                  length = len(self.entries)
+                  assert self._read_bytes(2 * BLOCK_SIZE, length) == self.entries
+                  assert self._read_bytes(self.bak_part_lba * BLOCK_SIZE, length) == self.entries
+
+              def close(self):
+                  os.close(self.fd)
+
+
+          def find_ab_pairs(disk):
+              slot_a = {}
+              slot_b = {}
+              for i in range(disk.num_parts):
+                  name = disk.entry_name(i)
+                  if name.endswith("_a"):
+                      slot_a[name[:-2]] = i
+                  elif name.endswith("_b"):
+                      slot_b[name[:-2]] = i
+
+              pairs = []
+              for base in sorted(set(slot_a) & set(slot_b)):
+                  pairs.append((base, slot_a[base], slot_b[base]))
+              return pairs
+
+
+          def set_xbl_flags(disk, active):
+              flag = FLAG_ACTIVE if active else FLAG_INACTIVE
+              for i in range(disk.num_parts):
+                  if disk.entry_name(i):
+                      disk.set_flag(i, flag)
+
 
           def switch_slot(target, dry_run=False):
               want_lun = 1 if target == "a" else 2
-              cur_lun = ufs_boot_lun(None)
-              print(f"Current bBootLunEn: {cur_lun} -> target: {want_lun}")
-              fd_e, hdr_e, hsz_e, bhdr_e, bhsz_e, bpl_e, bl_e, np_e, psz_e, ent_e = read_gpt("/dev/sde", not dry_run)
-              fd_b, hdr_b, hsz_b, bhdr_b, bhsz_b, bpl_b, bl_b, np_b, psz_b, ent_b = read_gpt("/dev/sdb", not dry_run)
-              fd_c, hdr_c, hsz_c, bhdr_c, bhsz_c, bpl_c, bl_c, np_c, psz_c, ent_c = read_gpt("/dev/sdc", not dry_run)
+              cur_lun = ufs_boot_lun()
+              print(f"bBootLunEn: {cur_lun} -> {want_lun}")
+
+              sde = GptDisk("/dev/sde", writable=not dry_run)
+              sdb = GptDisk("/dev/sdb", writable=not dry_run)
+              sdc = GptDisk("/dev/sdc", writable=not dry_run)
               try:
-                  slot_a, slot_b = {}, {}
-                  for i in range(np_e):
-                      if ent_e[i*psz_e : i*psz_e+16] == b"\x00"*16: continue
-                      nm = ent_e[i*psz_e+56 : i*psz_e+128].decode("utf-16le").rstrip("\x00")
-                      if nm.endswith("_a"): slot_a[nm[:-2]] = i
-                      elif nm.endswith("_b"): slot_b[nm[:-2]] = i
-                  pairs = sorted(set(slot_a) & set(slot_b))
-                  assert "boot" in pairs and len(pairs) >= 20, f"Unexpected A/B pairs: {len(pairs)}"
-                  cur_boot_t = ent_e[(slot_a["boot"] if target == "a" else slot_b["boot"]) * psz_e + 54]
-                  already_active = bool(cur_boot_t & 0x04)
-                  print(f"/dev/sde: {len(pairs)} A/B pairs, boot_{target} flag=0x{cur_boot_t:02x} (already_active={already_active})")
+                  pairs = find_ab_pairs(sde)
+                  boot_pair = next(p for p in pairs if p[0] == "boot")
+                  _, boot_a, boot_b = boot_pair
+
+                  boot_target = boot_a if target == "a" else boot_b
+                  already_active = bool(sde.get_flag(boot_target) & FLAG_ACTIVE)
+                  print(f"Found {len(pairs)} A/B pairs (already_active={already_active})")
+
                   if not already_active:
-                      for base in pairs:
-                          ia, ib = slot_a[base], slot_b[base]
-                          ga = bytes(ent_e[ia*psz_e : ia*psz_e+16])
-                          gb = bytes(ent_e[ib*psz_e : ib*psz_e+16])
-                          ent_e[ia*psz_e : ia*psz_e+16] = gb
-                          ent_e[ib*psz_e : ib*psz_e+16] = ga
-                  for base in pairs:
-                      it = slot_a[base] if target == "a" else slot_b[base]
-                      io = slot_b[base] if target == "a" else slot_a[base]
+                      for _, idx_a, idx_b in pairs:
+                          sde.swap_type_guid(idx_a, idx_b)
+
+                  for base, idx_a, idx_b in pairs:
+                      target_idx = idx_a if target == "a" else idx_b
+                      other_idx = idx_b if target == "a" else idx_a
                       if base == "boot":
-                          ent_e[it*psz_e + 54] = 0x37
-                          ent_e[io*psz_e + 54] = 0x32
+                          sde.set_flag(target_idx, FLAG_BOOT_ACTIVE)
+                          sde.set_flag(other_idx, FLAG_BOOT_INACTIVE)
                       else:
-                          ent_e[it*psz_e + 54] = 0x04
-                          ent_e[io*psz_e + 54] = 0x00
-                  for ent, np_, psz, active in ((ent_b, np_b, psz_b, target == "a"),
-                                                (ent_c, np_c, psz_c, target == "b")):
-                      for i in range(np_):
-                          if ent[i*psz : i*psz+16] == b"\x00"*16: continue
-                          ent[i*psz + 54] = 0x04 if active else 0x00
+                          sde.set_flag(target_idx, FLAG_ACTIVE)
+                          sde.set_flag(other_idx, FLAG_INACTIVE)
+
+                  set_xbl_flags(sdb, active=(target == "a"))
+                  set_xbl_flags(sdc, active=(target == "b"))
+
                   if dry_run:
-                      print("DRY RUN OK — nothing written.")
+                      print("Dry run OK — nothing written.")
                       return
-                  write_gpt(fd_b, "/dev/sdb", hdr_b, hsz_b, bhdr_b, bhsz_b, bpl_b, bl_b, ent_b)
-                  write_gpt(fd_c, "/dev/sdc", hdr_c, hsz_c, bhdr_c, bhsz_c, bpl_c, bl_c, ent_c)
-                  write_gpt(fd_e, "/dev/sde", hdr_e, hsz_e, bhdr_e, bhsz_e, bpl_e, bl_e, ent_e)
+
+                  sdb.save()
+                  sdc.save()
+                  sde.save()
+
                   ufs_boot_lun(want_lun)
-                  got = ufs_boot_lun(None)
-                  assert got == want_lun, f"bBootLunEn verify failed: got {got}, want {want_lun}"
-                  print(f"SUCCESS: switched active slot to {target!r} (sdb+sdc+sde+bBootLunEn={got})")
+                  actual_lun = ufs_boot_lun()
+                  assert actual_lun == want_lun, f"bBootLunEn mismatch: {actual_lun} != {want_lun}"
+                  print(f"Switched active slot to '{target}' (bBootLunEn={actual_lun}).")
               finally:
-                  for f in (fd_e, fd_b, fd_c):
-                      os.close(f)
+                  sde.close()
+                  sdb.close()
+                  sdc.close()
+
+
+          def main():
+              parser = argparse.ArgumentParser(description="Switch A/B slot on Xiaomi Pad 6 (pipa)")
+              parser.add_argument("slot", choices=["a", "b"], help="Target slot (a = Linux, b = Android)")
+              parser.add_argument("--dry-run", action="store_true", help="Show what would change without writing")
+              args = parser.parse_args()
+              switch_slot(args.slot, dry_run=args.dry_run)
+
 
           if __name__ == "__main__":
-              ap = argparse.ArgumentParser()
-              ap.add_argument("slot", choices=["a", "b"])
-              ap.add_argument("--dry-run", action="store_true")
-              args = ap.parse_args()
-              switch_slot(args.slot, dry_run=args.dry_run)
+              main()
           PY
           sudo chmod 755 "$MNT/usr/local/bin/pipa-slot-switch"
 

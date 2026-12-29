@@ -1,37 +1,40 @@
 /*
- * pipa-slot-switch — Exact A/B slot switcher for Xiaomi Pad 6 (pipa).
+ * pipa-slot-switch — A/B slot switcher for Xiaomi Pad 6 (pipa).
  *
- * Works identically on:
- *   - Mainline Linux (/dev/sdb, /dev/sdc, /dev/sde, /dev/bsg/ufs-bsg0 via SG_IO)
- *   - Android (/dev/block/sdb, /dev/block/sdc, /dev/block/sde, /dev/sg1 via UFS_IOCTL_QUERY)
+ * Does the same 3 things as `fastboot --set-active`:
+ *   1. On /dev/sde: swaps TYPE_GUIDs for all *_a <-> *_b pairs and updates AB flags.
+ *   2. On /dev/sdb (xbl_a) and /dev/sdc (xbl_b): updates AB flags.
+ *   3. Switches UFS bBootLunEn (1 = slot a, 2 = slot b) with read-back check.
  *
- * Matches real fastboot --set-active behavior verified on hardware:
- *   1. /dev/sde: swaps TYPE_GUID (bytes 0..15) for all *_a <-> *_b pairs by base name
- *      and updates AB_FLAG (byte 54): boot_<target>=0x37, boot_<other>=0x32,
- *      all other *_<target>=0x04, *_<other>=0x00 (primary + backup GPT + CRCs).
- *   2. /dev/sdb (xbl_a/xbl_config_a) & /dev/sdc (xbl_b/xbl_config_b):
- *      sets AB_FLAG=0x04 on target slot, 0x00 on inactive slot (primary + backup GPT + CRCs).
- *   3. Sets UFS attribute bBootLunEn to 1 (slot a) or 2 (slot b) with read-back verification.
+ * Works on both mainline Linux (/dev/sd*, /dev/bsg/ufs-bsg0)
+ * and Android (/dev/block/sd*, /dev/sg1).
  *
  * Build static ARM64 binary:
- *   aarch64-linux-gnu-gcc -O2 -Wall -static -o pipa-slot-switch pipa-slot-switch.c
+ *   aarch64-linux-gnu-gcc -O2 -Wall -Wextra -static -o pipa-slot-switch pipa-slot-switch.c
  */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/bsg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
-#include <linux/bsg.h>
 
-#define BS 4096
-#define MAX_PARTS 128
+#define BLOCK_SIZE          4096
+#define MAX_PARTS           128
+#define GPT_ENTRY_SIZE      128
+#define FLAG_OFFSET         54
 
-/* UFS legacy ioctl (Qualcomm 4.19 Android kernels) */
-#define UFS_IOCTL_QUERY 0x5388
+#define FLAG_INACTIVE       0x00
+#define FLAG_ACTIVE         0x04
+#define FLAG_BOOT_INACTIVE  0x32
+#define FLAG_BOOT_ACTIVE    0x37
+
+/* UFS legacy ioctl (Qualcomm Android 4.19 kernels) */
+#define UFS_IOCTL_QUERY              0x5388
 #define UPIU_QUERY_OPCODE_READ_ATTR  0x03
 #define UPIU_QUERY_OPCODE_WRITE_ATTR 0x04
 #define QUERY_ATTR_IDN_BOOT_LU_EN    0x00
@@ -44,18 +47,41 @@ struct ufs_ioctl_query_data {
 };
 
 /* UFS BSG (mainline Linux kernels) */
-#define SG_IO 0x2285
-#define BSG_PROTOCOL_SCSI 0
+#define SG_IO                          0x2285
+#define BSG_PROTOCOL_SCSI              0
 #define BSG_SUB_PROTOCOL_SCSI_TRANSPORT 2
-#define UPIU_TRANSACTION_QUERY_REQ 0x16
-#define UPIU_QUERY_FUNC_READ  0x01
-#define UPIU_QUERY_FUNC_WRITE 0x81
+#define UPIU_TRANSACTION_QUERY_REQ     0x16
+#define UPIU_QUERY_FUNC_READ           0x01
+#define UPIU_QUERY_FUNC_WRITE          0x81
+
+struct gpt_disk {
+    const char *path;
+    int fd;
+    uint8_t hdr[BLOCK_SIZE];
+    uint8_t bak_hdr[BLOCK_SIZE];
+    uint32_t hdr_size;
+    uint32_t bak_hdr_size;
+    uint32_t num_parts;
+    uint32_t part_size;
+    uint64_t bak_lba;
+    uint64_t bak_part_lba;
+    uint8_t *entries;
+    size_t entries_len;
+};
+
+struct ab_pair {
+    int idx_a;
+    int idx_b;
+    int is_boot;
+};
+
+/* --- Small byte helpers --- */
 
 static uint32_t crc32_calc(const uint8_t *data, size_t len) {
     uint32_t crc = 0xFFFFFFFFu;
     for (size_t i = 0; i < len; i++) {
         crc ^= data[i];
-        for (int b = 0; b < 8; b++) {
+        for (int bit = 0; bit < 8; bit++) {
             uint32_t mask = -(crc & 1u);
             crc = (crc >> 1) ^ (0xEDB88320u & mask);
         }
@@ -63,18 +89,53 @@ static uint32_t crc32_calc(const uint8_t *data, size_t len) {
     return ~crc;
 }
 
-static uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
-static uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24); }
-static uint64_t rd64(const uint8_t *p) { return (uint64_t)rd32(p) | ((uint64_t)rd32(p + 4) << 32); }
-static void wr32(uint8_t *p, uint32_t v) { p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24; }
-static void wr32be(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = v >> 16; p[2] = v >> 8; p[3] = v; }
-static uint32_t rd32be(const uint8_t *p) { return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3]; }
+static uint16_t read_u16_le(const uint8_t *p) {
+    return (uint16_t)(p[0] | (p[1] << 8));
+}
 
-static const char *pick_dev(const char *a, const char *b) {
-    if (access(a, F_OK) == 0) return a;
-    if (access(b, F_OK) == 0) return b;
+static uint32_t read_u32_le(const uint8_t *p) {
+    return (uint32_t)p[0]
+         | ((uint32_t)p[1] << 8)
+         | ((uint32_t)p[2] << 16)
+         | ((uint32_t)p[3] << 24);
+}
+
+static uint64_t read_u64_le(const uint8_t *p) {
+    return (uint64_t)read_u32_le(p) | ((uint64_t)read_u32_le(p + 4) << 32);
+}
+
+static void write_u32_le(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)(v & 0xFF);
+    p[1] = (uint8_t)((v >> 8) & 0xFF);
+    p[2] = (uint8_t)((v >> 16) & 0xFF);
+    p[3] = (uint8_t)((v >> 24) & 0xFF);
+}
+
+static uint32_t read_u32_be(const uint8_t *p) {
+    return ((uint32_t)p[0] << 24)
+         | ((uint32_t)p[1] << 16)
+         | ((uint32_t)p[2] << 8)
+         | (uint32_t)p[3];
+}
+
+static void write_u32_be(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)((v >> 24) & 0xFF);
+    p[1] = (uint8_t)((v >> 16) & 0xFF);
+    p[2] = (uint8_t)((v >> 8) & 0xFF);
+    p[3] = (uint8_t)(v & 0xFF);
+}
+
+static const char *find_device(const char *android_path, const char *linux_path) {
+    if (access(android_path, F_OK) == 0) {
+        return android_path;
+    }
+    if (access(linux_path, F_OK) == 0) {
+        return linux_path;
+    }
     return NULL;
 }
+
+/* --- UFS bBootLunEn helpers --- */
 
 static int read_sysfs_boot_lun(void) {
     const char *paths[] = {
@@ -82,27 +143,34 @@ static int read_sysfs_boot_lun(void) {
         "/sys/devices/platform/soc@0/1d84000.ufshc/attributes/boot_lun_enabled",
         NULL
     };
-    for (int i = 0; paths[i]; i++) {
+
+    for (int i = 0; paths[i] != NULL; i++) {
         FILE *f = fopen(paths[i], "r");
-        if (f) {
-            unsigned int v = 0;
-            if (fscanf(f, "%x", &v) == 1) { fclose(f); return (int)v; }
-            fclose(f);
+        if (!f) {
+            continue;
+        }
+        unsigned int val = 0;
+        int ok = (fscanf(f, "%x", &val) == 1);
+        fclose(f);
+        if (ok) {
+            return (int)val;
         }
     }
     return -1;
 }
 
-static int ufs_boot_lun_bsg(int write_val, int is_write) {
-    uint8_t req[36], rep[40];
+static int ufs_query_bsg(int value, int is_write) {
+    uint8_t req[36];
+    uint8_t rep[40];
     memset(req, 0, sizeof(req));
     memset(rep, 0, sizeof(rep));
-    wr32(req, UPIU_TRANSACTION_QUERY_REQ);
+
+    write_u32_le(req, UPIU_TRANSACTION_QUERY_REQ);
     req[4 + 0] = UPIU_TRANSACTION_QUERY_REQ;
     req[4 + 5] = is_write ? UPIU_QUERY_FUNC_WRITE : UPIU_QUERY_FUNC_READ;
     req[16 + 0] = is_write ? UPIU_QUERY_OPCODE_WRITE_ATTR : UPIU_QUERY_OPCODE_READ_ATTR;
     req[16 + 1] = QUERY_ATTR_IDN_BOOT_LU_EN;
-    wr32be(req + 16 + 8, is_write ? (uint32_t)write_val : 0);
+    write_u32_be(req + 16 + 8, is_write ? (uint32_t)value : 0);
 
     struct sg_io_v4 io;
     memset(&io, 0, sizeof(io));
@@ -116,285 +184,450 @@ static int ufs_boot_lun_bsg(int write_val, int is_write) {
     io.timeout = 5000;
 
     int fd = open("/dev/bsg/ufs-bsg0", O_RDWR);
-    if (fd < 0) return -errno;
+    if (fd < 0) {
+        return -errno;
+    }
+
     int rc = ioctl(fd, SG_IO, &io);
     int saved_err = errno;
     close(fd);
-    if (rc < 0) return -saved_err;
-    int32_t result = (int32_t)rd32(rep);
-    uint8_t resp = rep[8 + 6];
-    if (result != 0 || resp != 0) {
-        fprintf(stderr, "ufs-bsg error: result=%d resp=0x%02x\n", result, resp);
+    if (rc < 0) {
+        return -saved_err;
+    }
+
+    int32_t result = (int32_t)read_u32_le(rep);
+    uint8_t status = rep[8 + 6];
+    if (result != 0 || status != 0) {
+        fprintf(stderr, "ufs-bsg error: result=%d, status=0x%02x\n", result, status);
         return -EIO;
     }
-    return (int)rd32be(rep + 28);
+    return (int)read_u32_be(rep + 28);
 }
 
-static int ufs_boot_lun_sg(int write_val, int is_write) {
-    uint8_t buf[sizeof(struct ufs_ioctl_query_data) + 4];
+static int ufs_query_sg(int value, int is_write) {
     const char *devs[] = { "/dev/sg1", "/dev/sg0", "/dev/sg3", "/dev/sg2", NULL };
+    uint8_t buf[sizeof(struct ufs_ioctl_query_data) + 4];
     int last_err = -ENOENT;
-    for (int i = 0; devs[i]; i++) {
-        if (access(devs[i], F_OK) != 0) continue;
+
+    for (int i = 0; devs[i] != NULL; i++) {
+        if (access(devs[i], F_OK) != 0) {
+            continue;
+        }
+
         memset(buf, 0, sizeof(buf));
         struct ufs_ioctl_query_data *q = (struct ufs_ioctl_query_data *)buf;
         q->opcode = is_write ? UPIU_QUERY_OPCODE_WRITE_ATTR : UPIU_QUERY_OPCODE_READ_ATTR;
         q->idn = QUERY_ATTR_IDN_BOOT_LU_EN;
         q->buf_size = 4;
-        if (is_write) q->buffer[0] = (uint8_t)write_val;
+        if (is_write) {
+            q->buffer[0] = (uint8_t)value;
+        }
+
         int fd = open(devs[i], O_RDWR);
-        if (fd < 0) { last_err = -errno; continue; }
+        if (fd < 0) {
+            last_err = -errno;
+            continue;
+        }
         int rc = ioctl(fd, UFS_IOCTL_QUERY, q);
         int saved_err = errno;
         close(fd);
-        if (rc == 0) {
-            if (is_write) return write_val;
-            int val = (int)q->buffer[0];
-            if (val != 1 && val != 2) val = (int)rd32be(q->buffer);
-            if (val == 1 || val == 2) return val;
-        } else {
+
+        if (rc != 0) {
             last_err = -saved_err;
+            continue;
+        }
+        if (is_write) {
+            return value;
+        }
+
+        int got = (int)q->buffer[0];
+        if (got != 1 && got != 2) {
+            got = (int)read_u32_be(q->buffer);
+        }
+        if (got == 1 || got == 2) {
+            return got;
         }
     }
     return last_err;
 }
 
-static int ufs_get_boot_lun(void) {
-    if (access("/dev/bsg/ufs-bsg0", F_OK) == 0) return ufs_boot_lun_bsg(0, 0);
-    int s = read_sysfs_boot_lun();
-    if (s == 1 || s == 2) return s;
-    return ufs_boot_lun_sg(0, 0);
+static int get_boot_lun(void) {
+    if (access("/dev/bsg/ufs-bsg0", F_OK) == 0) {
+        return ufs_query_bsg(0, 0);
+    }
+    int from_sysfs = read_sysfs_boot_lun();
+    if (from_sysfs == 1 || from_sysfs == 2) {
+        return from_sysfs;
+    }
+    return ufs_query_sg(0, 0);
 }
 
-static int ufs_set_boot_lun(int lun) {
+static int set_boot_lun(int target_lun) {
     if (access("/dev/bsg/ufs-bsg0", F_OK) == 0) {
-        int rc = ufs_boot_lun_bsg(lun, 1);
-        if (rc < 0) return rc;
-        int got = ufs_boot_lun_bsg(0, 0);
-        return (got == lun) ? got : -EIO;
+        int rc = ufs_query_bsg(target_lun, 1);
+        if (rc < 0) {
+            return rc;
+        }
+        int actual = ufs_query_bsg(0, 0);
+        return (actual == target_lun) ? actual : -EIO;
     }
-    int rc = ufs_boot_lun_sg(lun, 1);
-    if (rc < 0) return rc;
-    int got = read_sysfs_boot_lun();
-    if (got < 0) got = ufs_boot_lun_sg(0, 0);
-    if (got != lun) {
-        fprintf(stderr, "bBootLunEn verify failed: want %d got %d\n", lun, got);
+
+    int rc = ufs_query_sg(target_lun, 1);
+    if (rc < 0) {
+        return rc;
+    }
+
+    int actual = read_sysfs_boot_lun();
+    if (actual < 0) {
+        actual = ufs_query_sg(0, 0);
+    }
+    if (actual != target_lun) {
+        fprintf(stderr, "bBootLunEn mismatch: expected %d, got %d\n", target_lun, actual);
         return -EIO;
     }
-    return got;
+    return actual;
 }
 
-struct gpt {
-    const char *dev;
-    int fd;
-    uint8_t hdr[BS], bhdr[BS];
-    uint32_t hdr_sz, bhdr_sz, num_parts, part_sz;
-    uint64_t bak_lba, bpart_lba;
-    uint8_t *entries;
-    size_t ent_bytes;
-};
+/* --- GPT helpers --- */
 
-static int gpt_open(struct gpt *g, const char *dev, int writable) {
-    memset(g, 0, sizeof(*g));
-    g->dev = dev;
-    g->fd = open(dev, writable ? (O_RDWR | O_SYNC) : O_RDONLY);
-    if (g->fd < 0) { perror(dev); return -1; }
-    off_t sz = lseek(g->fd, 0, SEEK_END);
-    if (sz < 8 * BS) { fprintf(stderr, "Device too small: %s\n", dev); close(g->fd); return -1; }
-    uint64_t total_lbas = (uint64_t)sz / BS;
+static uint32_t header_crc(const uint8_t *hdr, uint32_t hdr_size) {
+    uint8_t copy[BLOCK_SIZE];
+    memcpy(copy, hdr, hdr_size);
+    write_u32_le(copy + 16, 0);
+    return crc32_calc(copy, hdr_size);
+}
 
-    if (pread(g->fd, g->hdr, BS, 1 * BS) != BS) { perror("pread hdr"); close(g->fd); return -1; }
-    if (memcmp(g->hdr, "EFI PART", 8) != 0) { fprintf(stderr, "Bad GPT sig on %s\n", dev); close(g->fd); return -1; }
-    g->hdr_sz = rd32(g->hdr + 12);
-    uint32_t hdr_crc = rd32(g->hdr + 16);
-    uint64_t cur_lba = rd64(g->hdr + 24);
-    g->bak_lba = rd64(g->hdr + 32);
-    uint64_t part_lba = rd64(g->hdr + 72);
-    g->num_parts = rd32(g->hdr + 80);
-    g->part_sz = rd32(g->hdr + 84);
-    uint32_t part_crc = rd32(g->hdr + 88);
-    if (cur_lba != 1 || part_lba != 2 || g->part_sz != 128 || g->num_parts > MAX_PARTS || g->bak_lba != total_lbas - 1) {
-        fprintf(stderr, "Unexpected GPT layout on %s\n", dev); close(g->fd); return -1;
+static void update_header_crcs(uint8_t *hdr, uint32_t hdr_size, uint32_t entries_crc) {
+    write_u32_le(hdr + 88, entries_crc);
+    write_u32_le(hdr + 16, 0);
+    write_u32_le(hdr + 16, crc32_calc(hdr, hdr_size));
+}
+
+static int gpt_open(struct gpt_disk *disk, const char *path, int writable) {
+    memset(disk, 0, sizeof(*disk));
+    disk->path = path;
+    disk->fd = open(path, writable ? (O_RDWR | O_SYNC) : O_RDONLY);
+    if (disk->fd < 0) {
+        perror(path);
+        return -1;
     }
-    uint8_t hc[BS]; memcpy(hc, g->hdr, g->hdr_sz); wr32(hc + 16, 0);
-    if (crc32_calc(hc, g->hdr_sz) != hdr_crc) { fprintf(stderr, "Primary hdr CRC mismatch on %s\n", dev); close(g->fd); return -1; }
 
-    g->ent_bytes = (size_t)g->num_parts * g->part_sz;
-    g->entries = calloc(1, g->ent_bytes);
-    if (!g->entries) { close(g->fd); return -1; }
-    if (pread(g->fd, g->entries, g->ent_bytes, 2 * BS) != (ssize_t)g->ent_bytes) { perror("pread entries"); free(g->entries); close(g->fd); return -1; }
-    if (crc32_calc(g->entries, g->ent_bytes) != part_crc) { fprintf(stderr, "Primary entries CRC mismatch on %s\n", dev); free(g->entries); close(g->fd); return -1; }
-
-    if (pread(g->fd, g->bhdr, BS, (off_t)(g->bak_lba * BS)) != BS) { perror("pread bhdr"); free(g->entries); close(g->fd); return -1; }
-    g->bhdr_sz = rd32(g->bhdr + 12);
-    uint32_t bhdr_crc = rd32(g->bhdr + 16);
-    g->bpart_lba = rd64(g->bhdr + 72);
-    uint32_t bpart_crc = rd32(g->bhdr + 88);
-    if (memcmp(g->bhdr, "EFI PART", 8) != 0 || rd64(g->bhdr + 24) != g->bak_lba || rd64(g->bhdr + 32) != 1 || bpart_crc != part_crc) {
-        fprintf(stderr, "Backup GPT mismatch on %s\n", dev); free(g->entries); close(g->fd); return -1;
+    off_t size = lseek(disk->fd, 0, SEEK_END);
+    if (size < 8 * BLOCK_SIZE) {
+        fprintf(stderr, "Device too small: %s\n", path);
+        goto fail;
     }
-    uint8_t bc[BS]; memcpy(bc, g->bhdr, g->bhdr_sz); wr32(bc + 16, 0);
-    if (crc32_calc(bc, g->bhdr_sz) != bhdr_crc) { fprintf(stderr, "Backup hdr CRC mismatch on %s\n", dev); free(g->entries); close(g->fd); return -1; }
+    uint64_t total_lbas = (uint64_t)size / BLOCK_SIZE;
+
+    if (pread(disk->fd, disk->hdr, BLOCK_SIZE, BLOCK_SIZE) != BLOCK_SIZE) {
+        perror("read primary header");
+        goto fail;
+    }
+    if (memcmp(disk->hdr, "EFI PART", 8) != 0) {
+        fprintf(stderr, "Invalid GPT signature on %s\n", path);
+        goto fail;
+    }
+
+    disk->hdr_size = read_u32_le(disk->hdr + 12);
+    disk->bak_lba = read_u64_le(disk->hdr + 32);
+    disk->num_parts = read_u32_le(disk->hdr + 80);
+    disk->part_size = read_u32_le(disk->hdr + 84);
+    uint32_t entries_crc = read_u32_le(disk->hdr + 88);
+
+    if (disk->part_size != GPT_ENTRY_SIZE ||
+        disk->num_parts > MAX_PARTS ||
+        disk->bak_lba != total_lbas - 1) {
+        fprintf(stderr, "Unexpected GPT layout on %s\n", path);
+        goto fail;
+    }
+    if (header_crc(disk->hdr, disk->hdr_size) != read_u32_le(disk->hdr + 16)) {
+        fprintf(stderr, "Primary header CRC mismatch on %s\n", path);
+        goto fail;
+    }
+
+    disk->entries_len = (size_t)disk->num_parts * disk->part_size;
+    disk->entries = calloc(1, disk->entries_len);
+    if (!disk->entries) {
+        goto fail;
+    }
+    if (pread(disk->fd, disk->entries, disk->entries_len, 2 * BLOCK_SIZE) != (ssize_t)disk->entries_len) {
+        perror("read primary entries");
+        goto fail;
+    }
+    if (crc32_calc(disk->entries, disk->entries_len) != entries_crc) {
+        fprintf(stderr, "Primary entries CRC mismatch on %s\n", path);
+        goto fail;
+    }
+
+    if (pread(disk->fd, disk->bak_hdr, BLOCK_SIZE, (off_t)(disk->bak_lba * BLOCK_SIZE)) != BLOCK_SIZE) {
+        perror("read backup header");
+        goto fail;
+    }
+    disk->bak_hdr_size = read_u32_le(disk->bak_hdr + 12);
+    disk->bak_part_lba = read_u64_le(disk->bak_hdr + 72);
+
+    if (memcmp(disk->bak_hdr, "EFI PART", 8) != 0 ||
+        read_u64_le(disk->bak_hdr + 24) != disk->bak_lba ||
+        read_u32_le(disk->bak_hdr + 88) != entries_crc ||
+        header_crc(disk->bak_hdr, disk->bak_hdr_size) != read_u32_le(disk->bak_hdr + 16)) {
+        fprintf(stderr, "Backup GPT mismatch on %s\n", path);
+        goto fail;
+    }
+    return 0;
+
+fail:
+    free(disk->entries);
+    close(disk->fd);
+    disk->entries = NULL;
+    disk->fd = -1;
+    return -1;
+}
+
+static void gpt_close(struct gpt_disk *disk) {
+    free(disk->entries);
+    disk->entries = NULL;
+    if (disk->fd >= 0) {
+        close(disk->fd);
+        disk->fd = -1;
+    }
+}
+
+static int gpt_save(struct gpt_disk *disk) {
+    uint32_t entries_crc = crc32_calc(disk->entries, disk->entries_len);
+    update_header_crcs(disk->hdr, disk->hdr_size, entries_crc);
+    update_header_crcs(disk->bak_hdr, disk->bak_hdr_size, entries_crc);
+
+    if (pwrite(disk->fd, disk->entries, disk->entries_len, 2 * BLOCK_SIZE) != (ssize_t)disk->entries_len ||
+        pwrite(disk->fd, disk->hdr, BLOCK_SIZE, BLOCK_SIZE) != BLOCK_SIZE ||
+        pwrite(disk->fd, disk->entries, disk->entries_len, (off_t)(disk->bak_part_lba * BLOCK_SIZE)) != (ssize_t)disk->entries_len ||
+        pwrite(disk->fd, disk->bak_hdr, BLOCK_SIZE, (off_t)(disk->bak_lba * BLOCK_SIZE)) != BLOCK_SIZE) {
+        perror("write GPT");
+        return -1;
+    }
+    fsync(disk->fd);
+
+    /* Read back both entry tables to verify the write */
+    uint8_t *check = malloc(disk->entries_len);
+    if (!check) {
+        return -1;
+    }
+    int ok = pread(disk->fd, check, disk->entries_len, 2 * BLOCK_SIZE) == (ssize_t)disk->entries_len &&
+             memcmp(check, disk->entries, disk->entries_len) == 0 &&
+             pread(disk->fd, check, disk->entries_len, (off_t)(disk->bak_part_lba * BLOCK_SIZE)) == (ssize_t)disk->entries_len &&
+             memcmp(check, disk->entries, disk->entries_len) == 0;
+    free(check);
+
+    if (!ok) {
+        fprintf(stderr, "Read-back verification failed on %s\n", disk->path);
+        return -1;
+    }
     return 0;
 }
 
-static int gpt_write(struct gpt *g) {
-    uint32_t pcrc = crc32_calc(g->entries, g->ent_bytes);
-    wr32(g->hdr + 88, pcrc); wr32(g->hdr + 16, 0); wr32(g->hdr + 16, crc32_calc(g->hdr, g->hdr_sz));
-    wr32(g->bhdr + 88, pcrc); wr32(g->bhdr + 16, 0); wr32(g->bhdr + 16, crc32_calc(g->bhdr, g->bhdr_sz));
-    if (pwrite(g->fd, g->entries, g->ent_bytes, 2 * BS) != (ssize_t)g->ent_bytes) return -1;
-    if (pwrite(g->fd, g->hdr, BS, 1 * BS) != BS) return -1;
-    if (pwrite(g->fd, g->entries, g->ent_bytes, (off_t)(g->bpart_lba * BS)) != (ssize_t)g->ent_bytes) return -1;
-    if (pwrite(g->fd, g->bhdr, BS, (off_t)(g->bak_lba * BS)) != BS) return -1;
-    fsync(g->fd);
-    uint8_t *chk = malloc(g->ent_bytes);
-    if (!chk) return -1;
-    int ok = (pread(g->fd, chk, g->ent_bytes, 2 * BS) == (ssize_t)g->ent_bytes && memcmp(chk, g->entries, g->ent_bytes) == 0 &&
-              pread(g->fd, chk, g->ent_bytes, (off_t)(g->bpart_lba * BS)) == (ssize_t)g->ent_bytes && memcmp(chk, g->entries, g->ent_bytes) == 0);
-    free(chk);
-    if (!ok) { fprintf(stderr, "Verify failed on %s\n", g->dev); return -1; }
-    return 0;
+static uint8_t *gpt_entry(struct gpt_disk *disk, int index) {
+    return disk->entries + (size_t)index * disk->part_size;
 }
 
-static void gpt_close(struct gpt *g) {
-    if (g->entries) free(g->entries);
-    if (g->fd >= 0) close(g->fd);
+static int entry_is_empty(const uint8_t *entry) {
+    for (int i = 0; i < 16; i++) {
+        if (entry[i] != 0) {
+            return 0;
+        }
+    }
+    return 1;
 }
 
-static void ent_name(const uint8_t *e, char out[40]) {
+static void entry_name(const uint8_t *entry, char out[40]) {
     int k = 0;
     for (int i = 0; i < 36 && k < 39; i++) {
-        uint16_t ch = rd16(e + 56 + i * 2);
-        if (ch == 0) break;
+        uint16_t ch = read_u16_le(entry + 56 + i * 2);
+        if (ch == 0) {
+            break;
+        }
         out[k++] = (ch < 128) ? (char)ch : '?';
     }
     out[k] = '\0';
 }
 
-static int is_empty(const uint8_t *e) {
-    for (int i = 0; i < 16; i++) if (e[i] != 0) return 0;
-    return 1;
+static void swap_type_guid(struct gpt_disk *disk, int idx_a, int idx_b) {
+    uint8_t *a = gpt_entry(disk, idx_a);
+    uint8_t *b = gpt_entry(disk, idx_b);
+    uint8_t tmp[16];
+    memcpy(tmp, a, 16);
+    memcpy(a, b, 16);
+    memcpy(b, tmp, 16);
 }
+
+static int find_ab_pairs(struct gpt_disk *disk, struct ab_pair *pairs) {
+    char names[MAX_PARTS][40];
+    for (uint32_t i = 0; i < disk->num_parts; i++) {
+        uint8_t *e = gpt_entry(disk, (int)i);
+        if (entry_is_empty(e)) {
+            names[i][0] = '\0';
+        } else {
+            entry_name(e, names[i]);
+        }
+    }
+
+    int count = 0;
+    for (uint32_t i = 0; i < disk->num_parts; i++) {
+        size_t len = strlen(names[i]);
+        if (len <= 2 || names[i][len - 2] != '_' || names[i][len - 1] != 'a') {
+            continue;
+        }
+
+        char partner[40];
+        memcpy(partner, names[i], len - 1);
+        partner[len - 1] = 'b';
+        partner[len] = '\0';
+
+        for (uint32_t j = 0; j < disk->num_parts; j++) {
+            if (strcmp(names[j], partner) == 0) {
+                pairs[count].idx_a = (int)i;
+                pairs[count].idx_b = (int)j;
+                pairs[count].is_boot = (strcmp(names[i], "boot_a") == 0);
+                count++;
+                break;
+            }
+        }
+    }
+    return count;
+}
+
+static void set_xbl_flags(struct gpt_disk *disk, int active) {
+    uint8_t flag = active ? FLAG_ACTIVE : FLAG_INACTIVE;
+    for (uint32_t i = 0; i < disk->num_parts; i++) {
+        uint8_t *e = gpt_entry(disk, (int)i);
+        if (!entry_is_empty(e)) {
+            e[FLAG_OFFSET] = flag;
+        }
+    }
+}
+
+/* --- Main --- */
 
 int main(int argc, char **argv) {
     if (argc < 2) {
         fprintf(stderr, "Usage: %s <status|a|b> [--dry-run]\n", argv[0]);
         return 1;
     }
+
     const char *cmd = argv[1];
-    int dry_run = (argc >= 3 && strcmp(argv[2], "--dry-run") == 0);
     int status_only = (strcmp(cmd, "status") == 0);
+    int dry_run = (argc >= 3 && strcmp(argv[2], "--dry-run") == 0);
     char target = 0;
+
     if (!status_only) {
-        if (strcmp(cmd, "a") == 0) target = 'a';
-        else if (strcmp(cmd, "b") == 0) target = 'b';
-        else { fprintf(stderr, "Invalid arg: %s\n", cmd); return 1; }
-    }
-
-    const char *dev_e = pick_dev("/dev/block/sde", "/dev/sde");
-    const char *dev_b = pick_dev("/dev/block/sdb", "/dev/sdb");
-    const char *dev_c = pick_dev("/dev/block/sdc", "/dev/sdc");
-    if (!dev_e || !dev_b || !dev_c) { fprintf(stderr, "Missing sdb/sdc/sde block devices\n"); return 1; }
-
-    int cur_lun = ufs_get_boot_lun();
-    printf("bBootLunEn: %d (devs: %s, %s, %s)\n", cur_lun, dev_b, dev_c, dev_e);
-
-    struct gpt ge, gb, gc;
-    int wr = (!status_only && !dry_run);
-    if (gpt_open(&ge, dev_e, wr) != 0) return 1;
-    if (gpt_open(&gb, dev_b, wr) != 0) { gpt_close(&ge); return 1; }
-    if (gpt_open(&gc, dev_c, wr) != 0) { gpt_close(&gb); gpt_close(&ge); return 1; }
-
-    char names[MAX_PARTS][40];
-    int idx_a[MAX_PARTS], idx_b[MAX_PARTS], npairs = 0;
-    int boot_a = -1, boot_b = -1;
-    for (uint32_t i = 0; i < ge.num_parts; i++) {
-        uint8_t *e = ge.entries + i * ge.part_sz;
-        if (is_empty(e)) { names[i][0] = '\0'; continue; }
-        ent_name(e, names[i]);
-        if (strcmp(names[i], "boot_a") == 0) boot_a = (int)i;
-        if (strcmp(names[i], "boot_b") == 0) boot_b = (int)i;
-    }
-    for (uint32_t i = 0; i < ge.num_parts; i++) {
-        size_t l = strlen(names[i]);
-        if (l > 2 && names[i][l - 2] == '_' && names[i][l - 1] == 'a') {
-            char bname[40];
-            memcpy(bname, names[i], l - 1);
-            bname[l - 1] = 'b'; bname[l] = '\0';
-            for (uint32_t j = 0; j < ge.num_parts; j++) {
-                if (strcmp(names[j], bname) == 0) {
-                    idx_a[npairs] = (int)i;
-                    idx_b[npairs] = (int)j;
-                    npairs++;
-                    break;
-                }
-            }
+        if (strcmp(cmd, "a") == 0 || strcmp(cmd, "b") == 0) {
+            target = cmd[0];
+        } else {
+            fprintf(stderr, "Invalid argument: %s (expected status, a, or b)\n", cmd);
+            return 1;
         }
     }
-    if (boot_a < 0 || boot_b < 0 || npairs < 20) {
-        fprintf(stderr, "Unexpected A/B layout: npairs=%d\n", npairs);
-        goto fail;
+
+    const char *dev_b = find_device("/dev/block/sdb", "/dev/sdb");
+    const char *dev_c = find_device("/dev/block/sdc", "/dev/sdc");
+    const char *dev_e = find_device("/dev/block/sde", "/dev/sde");
+    if (!dev_b || !dev_c || !dev_e) {
+        fprintf(stderr, "Could not find sdb/sdc/sde block devices\n");
+        return 1;
     }
 
-    uint8_t fa = ge.entries[boot_a * ge.part_sz + 54];
-    uint8_t fb = ge.entries[boot_b * ge.part_sz + 54];
+    int cur_lun = get_boot_lun();
+    printf("bBootLunEn: %d\n", cur_lun);
+
+    int writable = (!status_only && !dry_run);
+    struct gpt_disk sdb, sdc, sde;
+    if (gpt_open(&sde, dev_e, writable) != 0) {
+        return 1;
+    }
+    if (gpt_open(&sdb, dev_b, writable) != 0) {
+        gpt_close(&sde);
+        return 1;
+    }
+    if (gpt_open(&sdc, dev_c, writable) != 0) {
+        gpt_close(&sdb);
+        gpt_close(&sde);
+        return 1;
+    }
+
+    int exit_code = 1;
+    struct ab_pair pairs[MAX_PARTS];
+    int num_pairs = find_ab_pairs(&sde, pairs);
+    int boot_idx = -1;
+    for (int i = 0; i < num_pairs; i++) {
+        if (pairs[i].is_boot) {
+            boot_idx = i;
+            break;
+        }
+    }
+    if (boot_idx < 0 || num_pairs < 20) {
+        fprintf(stderr, "Unexpected A/B layout: %d pairs found\n", num_pairs);
+        goto cleanup;
+    }
+
+    uint8_t flag_a = gpt_entry(&sde, pairs[boot_idx].idx_a)[FLAG_OFFSET];
+    uint8_t flag_b = gpt_entry(&sde, pairs[boot_idx].idx_b)[FLAG_OFFSET];
     printf("sde: %d A/B pairs, boot_a=0x%02x boot_b=0x%02x, xbl_a=0x%02x xbl_b=0x%02x\n",
-           npairs, fa, fb, gb.entries[54], gc.entries[54]);
+           num_pairs, flag_a, flag_b,
+           gpt_entry(&sdb, 0)[FLAG_OFFSET],
+           gpt_entry(&sdc, 0)[FLAG_OFFSET]);
 
     if (status_only) {
-        printf("Active slot: %s\n", (fa & 0x04) ? "a" : ((fb & 0x04) ? "b" : "unknown"));
-        goto ok;
+        const char *active = (flag_a & FLAG_ACTIVE) ? "a" : ((flag_b & FLAG_ACTIVE) ? "b" : "unknown");
+        printf("Active slot: %s\n", active);
+        exit_code = 0;
+        goto cleanup;
     }
 
     int want_lun = (target == 'a') ? 1 : 2;
-    uint8_t ft = (target == 'a') ? fa : fb;
-    int already_active = (ft & 0x04) != 0;
-    printf("Target: %c (bBootLunEn %d -> %d, already_active=%d)\n", target, cur_lun, want_lun, already_active);
+    int already_active = (((target == 'a') ? flag_a : flag_b) & FLAG_ACTIVE) != 0;
+    printf("Target: slot %c (bBootLunEn %d -> %d, already_active=%d)\n",
+           target, cur_lun, want_lun, already_active);
 
     if (!already_active) {
-        for (int p = 0; p < npairs; p++) {
-            uint8_t *ea = ge.entries + idx_a[p] * ge.part_sz;
-            uint8_t *eb = ge.entries + idx_b[p] * ge.part_sz;
-            uint8_t tmp[16];
-            memcpy(tmp, ea, 16); memcpy(ea, eb, 16); memcpy(eb, tmp, 16);
+        for (int i = 0; i < num_pairs; i++) {
+            swap_type_guid(&sde, pairs[i].idx_a, pairs[i].idx_b);
         }
-        printf("  Swapped TYPE_GUIDs for %d pairs\n", npairs);
     }
-    for (int p = 0; p < npairs; p++) {
-        int it = (target == 'a') ? idx_a[p] : idx_b[p];
-        int io = (target == 'a') ? idx_b[p] : idx_a[p];
-        if (it == boot_a || it == boot_b) {
-            ge.entries[it * ge.part_sz + 54] = 0x37;
-            ge.entries[io * ge.part_sz + 54] = 0x32;
+
+    for (int i = 0; i < num_pairs; i++) {
+        int idx_target = (target == 'a') ? pairs[i].idx_a : pairs[i].idx_b;
+        int idx_other  = (target == 'a') ? pairs[i].idx_b : pairs[i].idx_a;
+
+        if (pairs[i].is_boot) {
+            gpt_entry(&sde, idx_target)[FLAG_OFFSET] = FLAG_BOOT_ACTIVE;
+            gpt_entry(&sde, idx_other)[FLAG_OFFSET]  = FLAG_BOOT_INACTIVE;
         } else {
-            ge.entries[it * ge.part_sz + 54] = 0x04;
-            ge.entries[io * ge.part_sz + 54] = 0x00;
+            gpt_entry(&sde, idx_target)[FLAG_OFFSET] = FLAG_ACTIVE;
+            gpt_entry(&sde, idx_other)[FLAG_OFFSET]  = FLAG_INACTIVE;
         }
     }
-    for (uint32_t i = 0; i < gb.num_parts; i++) {
-        if (!is_empty(gb.entries + i * gb.part_sz)) gb.entries[i * gb.part_sz + 54] = (target == 'a') ? 0x04 : 0x00;
-    }
-    for (uint32_t i = 0; i < gc.num_parts; i++) {
-        if (!is_empty(gc.entries + i * gc.part_sz)) gc.entries[i * gc.part_sz + 54] = (target == 'b') ? 0x04 : 0x00;
-    }
+
+    set_xbl_flags(&sdb, target == 'a');
+    set_xbl_flags(&sdc, target == 'b');
 
     if (dry_run) {
-        printf("DRY RUN OK — nothing written.\n");
-        goto ok;
+        printf("Dry run OK — nothing written.\n");
+        exit_code = 0;
+        goto cleanup;
     }
 
-    if (gpt_write(&gb) != 0 || gpt_write(&gc) != 0 || gpt_write(&ge) != 0) goto fail;
-    int got_lun = ufs_set_boot_lun(want_lun);
-    if (got_lun != want_lun) {
-        fprintf(stderr, "ERROR: GPT updated but bBootLunEn failed (%d)\n", got_lun);
-        goto fail;
+    if (gpt_save(&sdb) != 0 || gpt_save(&sdc) != 0 || gpt_save(&sde) != 0) {
+        goto cleanup;
     }
-    printf("SUCCESS: switched active slot to '%c' (sdb+sdc+sde+bBootLunEn=%d)\n", target, got_lun);
+    if (set_boot_lun(want_lun) != want_lun) {
+        fprintf(stderr, "ERROR: GPT updated, but switching bBootLunEn failed.\n");
+        goto cleanup;
+    }
 
-ok:
-    gpt_close(&gc); gpt_close(&gb); gpt_close(&ge);
-    return 0;
-fail:
-    gpt_close(&gc); gpt_close(&gb); gpt_close(&ge);
-    return 1;
+    printf("Switched active slot to '%c' (bBootLunEn=%d).\n", target, want_lun);
+    exit_code = 0;
+
+cleanup:
+    gpt_close(&sdc);
+    gpt_close(&sdb);
+    gpt_close(&sde);
+    return exit_code;
 }
