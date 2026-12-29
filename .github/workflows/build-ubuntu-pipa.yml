@@ -54,9 +54,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             qemu-user-static binfmt-support e2fsprogs dosfstools \
-            android-sdk-libsparse-utils mkbootimg pigz \
+            android-sdk-libsparse-utils pigz python3 \
             curl wget unzip git rsync kmod
           sudo update-binfmts --enable qemu-aarch64
+
+          # Ubuntu's apt mkbootimg package is missing the gki module; use upstream mkbootimg directly
+          git clone --depth=1 https://android.googlesource.com/platform/system/tools/mkbootimg "$GITHUB_WORKSPACE/mkbootimg"
+          python3 "$GITHUB_WORKSPACE/mkbootimg/mkbootimg.py" --help >/dev/null
+          which img2simg pigz
 
       - name: Download kernel v7.4 artifact from run
         env:
@@ -308,7 +313,7 @@ jobs:
           echo "$CMDLINE" > "$OUT/cmdline.txt"
           echo "$UUID" > "$OUT/rootfs-uuid.txt"
 
-          mkbootimg \
+          python3 "$GITHUB_WORKSPACE/mkbootimg/mkbootimg.py" \
             --header_version 0 \
             --kernel_offset 0x00008000 \
             --base 0x00000000 \
