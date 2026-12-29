@@ -249,7 +249,7 @@ jobs:
 
           [Service]
           Type=oneshot
-          TimeoutStartSec=25
+          TimeoutStartSec=35
           ExecStart=/bin/bash -c 'for i in $(seq 1 15); do [ -e /sys/class/bluetooth/hci0 ] && break; sleep 1; done; [ -e /sys/class/bluetooth/hci0 ] || exit 0; timeout 3 btmgmt --index 0 info >/dev/null 2>&1 && exit 0; MID=$(cat /etc/machine-id); MAC=$(printf "02:%s:%s:%s:%s:%s" "${MID:0:2}" "${MID:2:2}" "${MID:4:2}" "${MID:6:2}" "${MID:8:2}"); timeout 3 btmgmt --index 0 public-addr "$MAC" || true; timeout 3 btmgmt --index 0 power on || true'
           RemainAfterExit=yes
 
@@ -262,9 +262,9 @@ jobs:
           sudo tee "$MNT/etc/systemd/system/hexagonrpcd.service.d/pipa.conf" >/dev/null <<'EOF'
           [Unit]
           ConditionPathExists=
-          ConditionPathExists=/dev/fastrpc-sdsp
           After=local-fs.target
           [Service]
+          ExecStartPre=/bin/sh -c 'for i in $(seq 1 30); do [ -e /dev/fastrpc-sdsp ] && exit 0; sleep 1; done; exit 1'
           ExecStart=
           ExecStart=/usr/libexec/hexagonrpc/hexagonrpcd -f /dev/fastrpc-sdsp -d sdsp -s -R /usr/share/qcom/sm8250/Xiaomi/pipa/
           Restart=on-failure
@@ -349,6 +349,7 @@ jobs:
 
           [Service]
           Type=simple
+          ExecStartPre=/sbin/modprobe uinput
           ExecStart=/usr/local/bin/pipa-tablet-mode
           Restart=on-failure
           RestartSec=2
@@ -427,7 +428,7 @@ jobs:
               apt-get install -y --no-install-recommends firefox hexagonrpcd
 
               # Build & install libssc + patched iio-sensor-proxy 3.9 for SSC auto-rotation and ALS
-              BUILD_DEPS="git meson ninja-build pkg-config gcc \
+              BUILD_DEPS="git meson ninja-build pkg-config gcc systemd-dev \
                 libglib2.0-dev libgudev-1.0-dev libpolkit-gobject-1-dev \
                 libqmi-glib-dev libqrtr-glib-dev \
                 libprotobuf-c-dev protobuf-c-compiler protobuf-compiler python3-dev"
@@ -443,7 +444,8 @@ jobs:
               python3 /tmp/patch-iio.py
               rm -f /tmp/patch-iio.py
               meson setup /tmp/build-sensors/iio-sensor-proxy/build /tmp/build-sensors/iio-sensor-proxy \
-                --prefix=/usr -Dssc-support=enabled -Dtests=false -Dgtk_doc=false
+                --prefix=/usr -Dssc-support=enabled -Dtests=false -Dgtk_doc=false \
+                -Dsystemdsystemunitdir=/usr/lib/systemd/system -Dudevrulesdir=/usr/lib/udev/rules.d
               ninja -C /tmp/build-sensors/iio-sensor-proxy/build
               ninja -C /tmp/build-sensors/iio-sensor-proxy/build install
               ldconfig
